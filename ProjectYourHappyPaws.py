@@ -1,8 +1,11 @@
 import ctypes
 from ctypes import wintypes
-
 import pygame
 from pathlib import Path
+import librosa
+import matplotlib.pyplot as plt
+import numpy as np
+
 #set root to current file
 Root=Path(__file__).parent
 backgroundPath = Root/"Pics"/"MainMenu"/"BackgroundPic.png"
@@ -28,6 +31,16 @@ class XINPUT_STATE(ctypes.Structure):
         ("Gamepad", XINPUT_GAMEPAD),
     ]
 
+def fitText(text, fontPath, maxFontSize, maxWidth):
+
+    fontSize = maxFontSize
+    font = pygame.font.Font(fontPath, fontSize)
+
+    while font.size(text)[0] > maxWidth:
+        fontSize -= 1
+        font = pygame.font.Font(fontPath, fontSize)
+
+    return font
 
 def setMainMenu():
     #set background pic to main menu pic
@@ -138,9 +151,11 @@ clock = pygame.time.Clock()
 running = True
 #
 selectedButton=0
-dpadPressed = False
+dpadPressedVertical = False
+dpadPressedHorizontal=False
 aButtonPressed=False
 bButtonPressed=False
+
 
 options=False
 outOfOrderText1 = menuFont.render("Out of Order", True, "white")
@@ -158,7 +173,205 @@ guantletBtn.center=(startBtn.centerx, startBtn.centery)
 levelSelectBtn.center=(startBtn.centerx, startBtn.centery + 90)
 guantletTextRect=gauntletText.get_rect(center=guantletBtn.center)
 levelSelectTextRect=levelSelectText.get_rect(center=levelSelectBtn.center)
-    #quitTextRect= quitText.get_rect(center=quitButton.center)
+
+characterSelect=False
+#char select font scale
+availableWidth = int(screenWidth * 0.90)
+gap = 20
+
+charBtnWidth = (availableWidth - (2 * gap)) // 3
+charBtnHeight = 70
+
+rowStart = (screenWidth - availableWidth) // 2
+
+char1Btn = pygame.Rect(rowStart, 0, charBtnWidth, charBtnHeight)
+char2Btn = pygame.Rect(rowStart + charBtnWidth + gap, 0, charBtnWidth, charBtnHeight)
+char3Btn = pygame.Rect(rowStart + (charBtnWidth + gap) * 2, 0, charBtnWidth, charBtnHeight)
+
+char1Btn.centery = startBtn.centery
+char2Btn.centery = startBtn.centery
+char3Btn.centery = startBtn.centery
+
+textWidth = charBtnWidth - 30
+
+char1Font = fitText("Elsa", fontPath, 50, textWidth)
+char2Font = fitText("Hugh's Char", fontPath, 50, textWidth)
+char3Font = fitText("Yaun-Shuo's Char", fontPath, 50, textWidth)
+
+selectedCharacter=0
+#char 0,1,2 for 3 characters
+
+char1Text = char1Font.render("Elsa", True, "white")
+char2Text = char2Font.render("Hugh's Char", True, "white")
+char3Text = char3Font.render("Yaun-Shuo's Char", True, "white")
+
+char1TextRect=char1Text.get_rect(center=char1Btn.center)
+char2TextRect=char2Text.get_rect(center=char2Btn.center)
+char3TextRect=char3Text.get_rect(center=char3Btn.center)
+
+gameModes=["gauntlet","levelSelect"]
+
+playingLevel=False
+guantletLevel=1
+playerX=0
+playerY=0
+playerWidth=200
+playerHeight=300
+tileSize=50
+
+playerRect=None
+playerImage=None
+playerSpeed=10
+
+#level camera renderer
+cameraY=0
+cameraX = 0.0
+wallTile=pygame.image.load(Root/"Pics"/"Level"/"Bricks.png").convert_alpha()
+
+#song analyzation Pitch
+songAnalysisIndex=0
+dummyTempOutput = 0.0
+#song analyzation BPM
+maxTreadmillSpeed = 10
+
+def findPlayerStart(theMap):
+    playerRow=-1
+    playerCol=-1
+    for row in range(len(theMap)):
+        for col in range(len(theMap[row])):
+            if theMap[row][col]=="S":
+                playerRow=row
+                playerCol=col
+                break
+    return playerRow,playerCol
+
+def spawnPlayer(theMap,imagePath):
+    spawnRow,spawnCol=findPlayerStart(theMap)
+    playerX= spawnCol*tileSize 
+    playerY= spawnRow*tileSize
+    playerImage=pygame.image.load(imagePath).convert_alpha()
+    playerRect=playerImage.get_rect()
+    playerRect.topleft = (playerX, playerY)
+    return playerImage,playerRect
+
+def loadLevel(fileName):
+    levelMap = []
+
+    with open(fileName, "r") as file:
+        for line in file:
+            row = list(line.strip())
+            levelMap.append(row)
+
+    return levelMap
+
+def drawLevelMap(theMap,cameraY,cameraX):
+    mapWidth=len(theMap[0])*tileSize
+
+    for row in range(len(theMap)):
+        for col in range(len(theMap[row])):
+            tile = theMap[row][col]
+            worldX = col * tileSize
+            worldY = row * tileSize
+            #screenX=worldX-cameraX
+            screenY=worldY-cameraY
+
+            #seamless treadmill
+            # First copy of Level 1
+            screenX1 = worldX - cameraX
+
+            # Second copy immediately after Level 1
+            screenX2 = screenX1 + mapWidth
+
+            tileRect1 = pygame.Rect(screenX1,screenY,tileSize,tileSize)
+            tileRect2 = pygame.Rect(screenX2,screenY,tileSize,tileSize)
+            if tile == "S":
+                pygame.draw.rect(screen,"green",tileRect1)
+                pygame.draw.rect(screen,"green",tileRect2)
+            if tile == "1":
+                screen.blit(wallTile,tileRect1)
+                screen.blit(wallTile,tileRect2)
+
+def plotPitch(pitchFrequency, sampleRate):
+
+    pitchTime = librosa.times_like(
+        pitchFrequency,
+        sr=sampleRate
+    )
+
+    plt.plot(pitchTime, pitchFrequency)
+    plt.xlabel("Time (seconds)")
+    plt.ylabel("Pitch (Hz)")
+    plt.show()
+
+def plotTempo(localTempo, sampleRate):
+
+    tempoTime = librosa.times_like(
+        localTempo,
+        sr=sampleRate,
+        hop_length=512
+    )
+
+    plt.plot(tempoTime, localTempo)
+    plt.xlabel("Time (seconds)")
+    plt.ylabel("Local Tempo (BPM)")
+    plt.title("Local Tempo Over Song")
+    plt.show()
+
+def normalizePitch(pitch):
+    minPitch = librosa.note_to_hz("C1")
+    maxPitch = librosa.note_to_hz("C7")
+    normalizedPitch = 2 * (np.log2(pitch / minPitch) / np.log2(maxPitch / minPitch)) - 1
+    return normalizedPitch
+
+def normalizeTempo(tempo):
+    maxTempo = 200.0
+    normalizedTempo = tempo / maxTempo
+    # Saturate between 0 and 1
+    normalizedTempo = max(0.0, min(normalizedTempo, 1.0))
+    return normalizedTempo
+
+def analyzeSong(theSong):
+    #load the song, combine Audacity Stereo enabled audio to mono for processing
+    songData,sampleRate=librosa.load(theSong,sr=None,mono=True)
+    #Id pitch frequences that range from C2 to C7
+    pitchFrequency,pitchFlag,pitchConfidence=librosa.pyin(songData,fmin=librosa.note_to_hz("C1"),fmax=librosa.note_to_hz("C7"),sr=sampleRate,frame_length=4096,hop_length=512)
+    #BPM analyzation
+    tempoCap, beatFrames=librosa.beat.beat_track(y=songData,sr=sampleRate)
+    print("Detected BMP: ",tempoCap)
+    localTempo=librosa.feature.tempo(y=songData,sr=sampleRate,hop_length=512,aggregate=None)
+
+    return pitchFrequency,pitchFlag,pitchConfidence,sampleRate,tempoCap,localTempo
+
+def playLevel(character,level,playerImg,playerRect,theMap,cameraY,cameraX):
+    screen.fill("black")
+    testText=menuFont.render(f"character {character} - level {level}",True,"white")
+    drawLevelMap(theMap,cameraY,cameraX)
+    playerScreenY = playerRect.y - cameraY
+    #screen.blit(testText,(100,100))
+    screen.blit(playerImg,(playerRect.x,playerScreenY))
+
+def startLevelManager(character,gameMode,level):
+    if gameMode=="gauntlet":
+        if level==-1:
+            level=1
+            levelPath=Root/"Levels"/"Level1.txt"
+            levelMap = loadLevel(levelPath)
+            playerStartRow,playerStartCol=findPlayerStart(levelMap)
+            #analyze song for level
+            songPath=Root/"Levels"/"Songs"/"Caged_Elephant_NoRestForTheWicked.wav"
+            songPitch,songPitchFlag,songPitchConfidence,sampleRate,tempoCap,localTempo=analyzeSong(songPath)
+    else:
+        pass
+    return level, levelMap,songPitch,songPitchFlag,songPitchConfidence,sampleRate,songPath,tempoCap,localTempo
+#Collision Detection
+def getSolidTiles(levelMap):
+    solidTiles = []
+    for row in range(len(levelMap)):
+        for col in range(len(levelMap[row])):
+            if levelMap[row][col] == "1":
+                tileRect = pygame.Rect(col * tileSize,row * tileSize,tileSize,tileSize)
+                solidTiles.append(tileRect)
+    return solidTiles
 
 #start game loop
 while running:
@@ -228,26 +441,54 @@ while running:
         if gamepad.wButtons & A_BUTTON:
             print("A BUTTON")
             #Quit Action
-            if(mainMenu==True and selectedButton==2):
-                running = False
-            elif(mainMenu==True and selectedButton==1):
-                options=True
-            elif(mainMenu==True and selectedButton==0):
-                gameMode=True
-                selectedButton=3
+            if(aButtonPressed ==False):
+                if(mainMenu==True and selectedButton==2):
+                    running = False
+                elif(mainMenu==True and selectedButton==1):
+                    options=True
+                elif(mainMenu==True and selectedButton==0):
+                    gameMode=True
+                    selectedButton=3
+                elif(gameMode==True and selectedButton==3):
+                    gameMode=False
+                    characterSelect=True
+                    selectedCharacter=0
+                elif(characterSelect==True and selectedCharacter==0):
+                    characterSelect=False
+                    guantletLevel,levelMap,songPitchFrequency,songPitchFlag,songPitchConfidence,sampleRate,songPath,tempoCap,localTempo=startLevelManager(0,gameModes[0],-1)
+                    # TEMPORARY DIAGNOSTIC
+                    #plotPitch(songPitchFrequency,sampleRate)
+                    #plotTempo(localTempo, sampleRate)
+                    playerPath=Root/"Pics"/"Chars"/"char1.png"
+                    playerImage, playerRect=spawnPlayer(levelMap,playerPath)
+                    mapHeight = len(levelMap) * tileSize
+                    cameraY = mapHeight - screenHeight
+                    solidTiles = getSolidTiles(levelMap)
+                    pygame.mixer.music.load(songPath)
+                    pygame.mixer.music.play()
+                    playingLevel=True
+                aButtonPressed=True
+        else:
+            aButtonPressed=False
 
         # B button
         if gamepad.wButtons & B_BUTTON:
             print("B BUTTON")
-            if options==True and bButtonPressed==False:
-                options=False
+            if(bButtonPressed==False):
+                if options==True:
+                    options=False
+                elif gameMode==True:
+                    selectedButton=0
+                    gameMode=False
+                elif characterSelect==True:
+                    characterSelect=False
+                    gameMode=True
+                    selectedButton=3
+                elif mainMenu==True:
+                    selectedButton=0
                 bButtonPressed=True
-            elif gameMode==True and bButtonPressed==False:
-                gameMode=False
-            else:
-                bButtonPressed=False
-            if mainMenu==True:
-                selectedButton=0
+        else:
+            bButtonPressed=False
 
         # X button
         if gamepad.wButtons & X_BUTTON:
@@ -260,44 +501,55 @@ while running:
         # D-pad Up
         if gamepad.wButtons & DPAD_UP:
             print("DPAD UP")
-            if mainMenu==True and gameMode==False and dpadPressed==False:
+            if mainMenu==True and gameMode==False and dpadPressedVertical==False:
                 selectedButton = selectedButton-1
                 if selectedButton < 0:
                     selectedButton=2
-                dpadPressed=True
-            elif gameMode==True and dpadPressed==False:
+                dpadPressedVertical=True
+            elif gameMode==True and dpadPressedVertical==False:
                 if selectedButton==3:
                     selectedButton=4
                 else:
                     selectedButton=3
-                dpadPressed=True
+                dpadPressedVertical=True
         # D-pad Down
         elif gamepad.wButtons & DPAD_DOWN:
             print("DPAD DOWN")
-            if mainMenu==True and gameMode==False and dpadPressed==False:
+            if mainMenu==True and gameMode==False and dpadPressedVertical==False:
                 selectedButton +=1
                 if selectedButton >2:
                     selectedButton=0
-                dpadPressed=True
-            elif gameMode==True and dpadPressed==False:
+                dpadPressedVertical=True
+            elif gameMode==True and dpadPressedVertical==False:
                 if selectedButton==3:
                     selectedButton=4
                 else:
                     selectedButton=3
-                dpadPressed=True
+                dpadPressedVertical=True
         else:
-            dpadPressed=False
+            dpadPressedVertical=False
 
         # D-pad Left
         if gamepad.wButtons & DPAD_LEFT:
             print("DPAD LEFT")
-
+            if characterSelect==True and dpadPressedHorizontal==False:
+                selectedCharacter =selectedCharacter-1
+                if selectedCharacter <0:
+                    selectedCharacter=2
+                dpadPressedHorizontal=True
         # D-pad Right
-        if gamepad.wButtons & DPAD_RIGHT:
+        elif gamepad.wButtons & DPAD_RIGHT:
             print("DPAD RIGHT")
+            if characterSelect==True and dpadPressedHorizontal==False:
+                selectedCharacter +=1
+                if selectedCharacter >2:
+                    selectedCharacter=0
+                dpadPressedHorizontal =True
+        else:
+            dpadPressedHorizontal=False
     screen.blit(background, (0, 0))
     #run this if we are using the main menu
-    if mainMenu == True and options==False and gameMode==False:
+    if mainMenu == True and options==False and gameMode==False and characterSelect==False and playingLevel==False:
         #draw Title
         screen.blit(titleText,titleTextRect)
         #draw start button
@@ -335,7 +587,7 @@ while running:
 
         screen.blit(outOfOrderText1, text1Rect)
         screen.blit(outOfOrderText2, text2Rect)
-    elif gameMode==True:
+    elif gameMode==True and characterSelect==False:
         #selectedButton=3 Gauntlet
         #selectdButton=4 Level Select
 
@@ -350,6 +602,100 @@ while running:
         else:
             pygame.draw.rect(screen,"black",levelSelectBtn)
         screen.blit(levelSelectText, levelSelectTextRect)
+    elif characterSelect==True:
+        if selectedCharacter==0:
+            pygame.draw.rect(screen,"grey",char1Btn)
+        else:
+            pygame.draw.rect(screen,"black",char1Btn)
+        screen.blit(char1Text, char1TextRect)
+
+        if selectedCharacter==1:
+            pygame.draw.rect(screen,"gray",char2Btn)
+        else:
+            pygame.draw.rect(screen,"black",char2Btn)
+        screen.blit(char2Text, char2TextRect)
+
+        if selectedCharacter==2:
+            pygame.draw.rect(screen,"gray",char3Btn)
+        else:
+            pygame.draw.rect(screen,"black",char3Btn)
+        screen.blit(char3Text, char3TextRect)
+    elif playingLevel==True:
+        #Get motor/virtual input
+        #READ RAW PITCH DATA
+        songTimeMS=pygame.mixer.music.get_pos()
+        if songTimeMS >= 0:#len(songPitchFrequency):
+            #convert MS to seconds
+            songTimeSeconds=songTimeMS/1000.0
+            songAnalysisIndex=int(songTimeSeconds*sampleRate/512)
+            if songAnalysisIndex < len(songPitchFrequency):
+                currentPitch = songPitchFrequency[songAnalysisIndex]
+                if not np.isnan(currentPitch):
+                    virtualInput = normalizePitch(currentPitch)
+                    # TEMPORARY: pretend motor perfectly tracks reference
+                    dummyMotorOutput = virtualInput
+
+                    oldy=playerRect.y
+                    #move relative to current player pos
+                    playerRect.y -= dummyMotorOutput*playerSpeed
+
+                    # Collision detection
+                    for tileRect in solidTiles:
+                        if playerRect.colliderect(tileRect):
+                            playerRect.y = oldy
+                            break
+        #Get temp board/ treadmill input
+            if songAnalysisIndex < len(localTempo):
+                currentTempo = localTempo[songAnalysisIndex]
+                virtualTempInput = normalizeTempo(currentTempo)
+                # TEMPORARY: perfect temperature response
+                dummyTempOutput = virtualTempInput
+                treadmillSpeed = (dummyTempOutput * maxTreadmillSpeed)
+                mapWidth = len(levelMap[0]) * tileSize
+
+                #seamless treadmill
+                cameraX += treadmillSpeed
+
+                if cameraX >= mapWidth:
+                    cameraX -= mapWidth
+                #cameraX += treadmillSpeed
+                # print(
+                #     "BPM:", currentTempo,
+                #     "Temp Reference:", virtualTempInput
+                # )
+        #Get player input
+        # Player input
+        if abs(leftY) > 8000:
+            normalizedY = leftY / 32767
+            oldY = playerRect.y
+            playerRect.y -= normalizedY * playerSpeed
+            #Collision detection for wall tiles
+            for tileRect in solidTiles:
+                if playerRect.colliderect(tileRect):
+                    playerRect.y = oldY
+                    break
+
+        cameraTop = screenHeight * 0.25
+        cameraBottom = screenHeight * 0.80
+        #cameraBottom = screenHeight
+        playerScreenY=playerRect.y-cameraY
+        #center camera around player
+        if playerScreenY < cameraTop:
+            cameraY = playerRect.y - cameraTop
+        elif playerScreenY + playerRect.height > cameraBottom:
+            cameraY = playerRect.bottom - cameraBottom
+        #Fix bottom camera view
+        minCameraY = 0
+        maxCameraY = mapHeight - screenHeight
+
+        if cameraY < minCameraY:
+            cameraY = minCameraY
+
+        if cameraY > maxCameraY:
+            cameraY = maxCameraY
+        #Draw update
+        playLevel(selectedCharacter,guantletLevel,playerImage,playerRect,levelMap,cameraY,cameraX)
+
     #set up exit
     for event in pygame.event.get():
 

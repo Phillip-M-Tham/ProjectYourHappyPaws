@@ -6,4 +6,5 @@ venv/
 .vscode/
 .env
 *.drawio
-*.xcf #gimp files
+*.xcf
+*.wav
