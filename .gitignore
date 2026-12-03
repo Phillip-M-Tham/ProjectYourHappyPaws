@@ -8,3 +8,8 @@ venv/
 *.drawio
 *.xcf
 *.wav
+.runtime/
+Inputs/
+Logs/
+*.slxc
+slprj/

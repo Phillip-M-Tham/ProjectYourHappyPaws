@@ -1,0 +1,9 @@
+{
+  "track_sha256": "7f0d759487cb298ac88cbc545fed381192245822189018bc441790ea69e0f9d4",
+  "version": 2,
+  "sample_time_s": 0.02,
+  "duration_s": 48,
+  "nominal_bpm": 120,
+  "tempo_input_source": "artist_nominal",
+  "backend": "simulink"
+}

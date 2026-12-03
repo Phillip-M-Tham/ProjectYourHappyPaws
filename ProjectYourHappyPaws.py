@@ -1,713 +1,602 @@
-import ctypes
-from ctypes import wintypes
-import pygame
+"""Run the RAS 550 Project Your Happy Paws game."""
+from collections import deque
+from dataclasses import replace
+from io import BytesIO
+from math import ceil
+import os
 from pathlib import Path
-import librosa
-import matplotlib.pyplot as plt
-import numpy as np
+import sys
+import wave
 
-#set root to current file
-Root=Path(__file__).parent
-backgroundPath = Root/"Pics"/"MainMenu"/"BackgroundPic.png"
-fontPath = Root/"Fonts"/"PressStart2P-Regular.ttf"
+os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
+import pygame as pg
 
-# These structures describe how Windows gives us Xbox controller data.
-# We don't modify these during the game.
-class XINPUT_GAMEPAD(ctypes.Structure):
-    _fields_ = [
-        ("wButtons", wintypes.WORD),
-        ("bLeftTrigger", wintypes.BYTE),
-        ("bRightTrigger", wintypes.BYTE),
-        ("sThumbLX", ctypes.c_short),
-        ("sThumbLY", ctypes.c_short),
-        ("sThumbRX", ctypes.c_short),
-        ("sThumbRY", ctypes.c_short),
-    ]
+from audio import analyzeSong, find_wave, read_wave_bytes, wave_name
+from levels import HEIGHT, ROOT, TILE, WIDTH, load_levels
+from telemetry import Reading, rms, save_run
+from twins import DT, LiveTwin, ProfileTwin, clip, export_inputs, references, scroll_speed
 
-
-class XINPUT_STATE(ctypes.Structure):
-    _fields_ = [
-        ("dwPacketNumber", wintypes.DWORD),
-        ("Gamepad", XINPUT_GAMEPAD),
-    ]
-
-def fitText(text, fontPath, maxFontSize, maxWidth):
-
-    fontSize = maxFontSize
-    font = pygame.font.Font(fontPath, fontSize)
-
-    while font.size(text)[0] > maxWidth:
-        fontSize -= 1
-        font = pygame.font.Font(fontPath, fontSize)
-
-    return font
-
-def setMainMenu():
-    #set background pic to main menu pic
-    background = pygame.image.load(backgroundPath).convert()
-    background = pygame.transform.scale(background, screen.get_size())
-
-    #Set font
-    menuFont = pygame.font.Font(fontPath,45)
-    #Set Title
-    titleFont = pygame.font.Font(fontPath, 75)
-    titleText= titleFont.render("YOUR HAPPY PAWS",True,"White")
-    titleTextRect=titleText.get_rect( center=(screenWidth // 2, 100))
-
-    #setStartButton
-    # Create text FIRST
-    startText = menuFont.render("START GAME", True, "white")
-    startTextWidth = startText.get_width()
-
-    # Create button using that width + padding
-    startButton = pygame.Rect(0, 0, startTextWidth + 60, 70)
-    # Position button
-    startButton.center = (screenWidth // 2, screenHeight // 2)
-    # Position text inside button
-    startTextRect = startText.get_rect(center=startButton.center)
-
-    #setOptionButton
-    optionText = menuFont.render("OPTIONS", True, "white")
-    optionTextWidth= optionText.get_width()
-    optionButton=pygame.Rect(0,0,optionTextWidth+60,70)
-    optionButton.center = (startButton.centerx, startButton.centery + 90)
-    optionTextRect= optionText.get_rect(center=optionButton.center)
-    
-    #setQuit Button
-    quitText = menuFont.render("QUIT", True, "white")
-    quitButton=pygame.Rect(0,0,300,70)
-    quitButton.center = (startButton.centerx,startButton.centery + 180)
-    quitTextRect= quitText.get_rect(center=quitButton.center)
-
-    return background,startButton,optionButton,quitButton,menuFont,startText,startTextRect,optionText,optionTextRect,quitText,quitTextRect,titleText,titleTextRect
+SONGS = ROOT / 'Levels' / 'Songs'
+WHITE = '#f5f1e9'
+MUTED = '#bcb2c8'
+INK = '#171323'
+PANEL = '#211932'
+PURPLE = '#c9a8ff'
+GOLD = '#f6bf75'
+START_X = 180
+LOG_INTERVAL_S = .10
 
 
-# INITIALIZE pygame
-pygame.init()
-# init the joysticks
-# ============================================================
-# XBOX CONTROLLER SETUP
-# ============================================================
+def last_christmas_path():
+    return next((p for p in SONGS.glob('*.wav') if p.stem.lower().replace('_',' ').replace('-',' ') in
+                 ('last christmas','wham  last christmas','wham!  last christmas')), None)
 
 
-# Load the Windows Xbox controller library
-xinput = ctypes.WinDLL("xinput1_4.dll")
-
-# Get the Windows function that reads the controller
-XInputGetState = xinput.XInputGetState
-
-XInputGetState.argtypes = [
-    wintypes.DWORD,
-    ctypes.POINTER(XINPUT_STATE)
-]
-
-XInputGetState.restype = wintypes.DWORD
+def use_catalog_tempo(track,level):
+    if level and track.digest==level.song_sha256:
+        return replace(track,nominal_bpm=level.bpm)
+    return track
 
 
-# Xbox button translation values
-# These values come from XInput.
-DPAD_UP = 0x0001
-DPAD_DOWN = 0x0002
-DPAD_LEFT = 0x0004
-DPAD_RIGHT = 0x0008
+class Game:
+    def __init__(self, smoke=False):
+        self.screen = pg.display.set_mode((WIDTH, HEIGHT))
+        pg.display.set_caption('Project Your Happy Paws | RAS 550 Final')
+        self.smoke = smoke
+        self.clock = pg.time.Clock()
+        self.levels = load_levels()
+        self.font_path = ROOT/'Fonts'/'PressStart2P-Regular.ttf'
+        self.fonts = {}
+        self.background = self.image('MainMenu/BackgroundPic.png', (WIDTH, HEIGHT))
+        self.brick = self.image('Level/Bricks.png', (TILE, TILE))
+        self.hazard = self.make_hazard()
+        self.hazard_down = pg.transform.flip(self.hazard,False,True)
+        self.coin = self.make_coin()
+        self.finish_tile = self.make_finish()
+        self.footer = pg.Surface((WIDTH,34),pg.SRCALPHA)
+        self.footer.fill((20,14,30,220))
+        raw_cat = self.image('Chars/char1.png')
+        self.cat = pg.transform.smoothscale(raw_cat.subsurface(raw_cat.get_bounding_rect()), (100, 70))
+        self.controller = None
+        self.axis_previous = 0
+        self.bind_controller()
+        self.scene = 'main'
+        self.running = True
+        self.selected = self.level_index = 0
+        self.mode = 'gauntlet'
+        self.live_data = False
+        self.audio_ok = pg.mixer.get_init() is not None
+        self.music_buffer = None
+        self.volume = .55
+        self.song_choice = 'demo'
+        self.prefer_profile = True
+        self.tracks = {}
+        self.notice = ''
+        self.status = ''
+        self.track = None
+        self.history = deque(maxlen=100)
+        self.log = []
+        self.pause_button = pg.Rect(WIDTH-243, 14, 93, 32)
+        self.live_button = pg.Rect(WIDTH-138, 14, 121, 32)
 
-START_BUTTON = 0x0010
-BACK_BUTTON = 0x0020
+    def image(self, path, size=None):
+        surface = pg.image.load(str(ROOT/'Pics'/path)).convert_alpha()
+        return pg.transform.scale(surface,size) if size else surface
 
-LEFT_STICK_BUTTON = 0x0040
-RIGHT_STICK_BUTTON = 0x0080
+    def make_hazard(self):
+        tile = self.brick.copy()
+        art = ROOT/'Pics'/'Level'/'Hazard.png'
+        if art.exists():
+            pg.draw.rect(tile, '#eeb27a', (0,0,TILE,TILE), 2)
+            tile.blit(self.image('Level/Hazard.png', (TILE, TILE)), (0,0))
+        else:
+            pg.draw.rect(tile, '#f8bc78', (0,0,TILE,TILE), 3)
+            for x in (6,18,30):
+                pg.draw.polygon(tile, '#421c28', [(x-4,22),(x,11),(x+4,22)])
+                pg.draw.rect(tile, '#ffdc96', (x-1, 14, 2, 6))
+        return tile
 
-LEFT_BUMPER = 0x0100
-RIGHT_BUMPER = 0x0200
+    def make_coin(self):
+        tile = pg.Surface((TILE,TILE), pg.SRCALPHA)
+        art = ROOT/'Pics'/'Level'/'Treat.png'
+        if art.exists():
+            tile.blit(self.image('Level/Treat.png', (27,27)), (5,5))
+        else:
+            for box,color in [((9,13,18,10),'#a65742'),((12,9,12,18),GOLD),((15,12,6,12),'#fff1bc')]:
+                pg.draw.rect(tile,color,box)
+        return tile
 
-A_BUTTON = 0x1000
-B_BUTTON = 0x2000
-X_BUTTON = 0x4000
-Y_BUTTON = 0x8000
-# ============================================================
-# CREATE CONTROLLER STATE
-# ============================================================
+    @staticmethod
+    def make_finish():
+        tile = pg.Surface((24, TILE),pg.SRCALPHA)
+        for x in range(4):
+            for y in range(6):
+                pg.draw.rect(tile,'#88e8ce' if (x+y)%2 else '#2d5860',(x*6,y*6,6,6))
+        return tile
 
-# This variable will hold the current Xbox controller state.
-controllerState = XINPUT_STATE()
+    def bind_controller(self):
+        if not self.controller and pg.joystick.get_count():
+            self.controller = pg.joystick.Joystick(0)
+            self.controller.init()
 
+    def font(self, size, pixel=True):
+        key = size,pixel
+        if key not in self.fonts:
+            self.fonts[key] = pg.font.Font(str(self.font_path) if pixel else None, size)
+        return self.fonts[key]
 
-# SET screen width
-#DEBUG MODE
-screen = pygame.display.set_mode((1280, 720))
+    def text(self, value, size, x, y, color=WHITE, center=False, pixel=True):
+        surface = self.font(size,pixel).render(str(value), True, color)
+        rect = surface.get_rect(center=(x,y) if center else (0,0))
+        if not center:
+            rect.topleft = x,y
+        self.screen.blit(surface,rect)
 
-#screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
-screenWidth=screen.get_width()
-# SET screen height
-screenHeight=screen.get_height()
-# CREATE game window
-background,startBtn,optionBtn,quitBtn,menuFont,startText,startTextRect,optionText,optionTextRect,quitText,quitTextRect,titleText,titleTextRect=setMainMenu()
-#Set Main Menu Background
-mainMenu=True
-pygame.display.set_caption("Project Your Happy Paws")
-# CREATE clock
-clock = pygame.time.Clock()
-# SET running = true
-running = True
-#
-selectedButton=0
-dpadPressedVertical = False
-dpadPressedHorizontal=False
-aButtonPressed=False
-bButtonPressed=False
+    def go(self, scene):
+        self.scene = scene
+        self.selected = 0
 
+    def level_select(self):
+        self.mode = 'single'
+        self.go('levels')
 
-options=False
-outOfOrderText1 = menuFont.render("Out of Order", True, "white")
-outOfOrderText2 = menuFont.render("Press B to back out!", True, "white")
-outOfOrderSign=pygame.Rect(0,0,1000,500)
-outOfOrderSign.center=(screenWidth // 2, screenHeight // 2)
+    def choose_character(self, index=None):
+        if index is None:
+            self.mode, self.level_index = 'gauntlet', 0
+        else:
+            self.level_index = index
+        self.go('character')
 
-gameMode=False
-gauntletText = menuFont.render("Gauntlet",True,"white")
-levelSelectText = menuFont.render("Level Select",True,"white")
-gameModeBtnWidth=max(gauntletText.get_width(),levelSelectText.get_width())+60
-guantletBtn= pygame.Rect(0,0,gameModeBtnWidth,70)
-levelSelectBtn= pygame.Rect(0,0,gameModeBtnWidth,70)
-guantletBtn.center=(startBtn.centerx, startBtn.centery)
-levelSelectBtn.center=(startBtn.centerx, startBtn.centery + 90)
-guantletTextRect=gauntletText.get_rect(center=guantletBtn.center)
-levelSelectTextRect=levelSelectText.get_rect(center=levelSelectBtn.center)
+    def songs_option(self):
+        if self.song_choice == 'last_christmas':
+            self.song_choice = 'demo'
+            self.notice = 'Level soundtrack selected.'
+        elif last_christmas_path():
+            self.song_choice = 'last_christmas'
+            self.notice = 'Last Christmas selected.'
+        else:
+            self.notice = 'Add Last Christmas.wav to Levels/Songs. See README.'
 
-characterSelect=False
-#char select font scale
-availableWidth = int(screenWidth * 0.90)
-gap = 20
+    def change_volume(self):
+        self.volume = {0:.30, .30:.55, .55:.80, .80:0}[self.volume]
+        if self.audio_ok:
+            pg.mixer.music.set_volume(self.volume)
 
-charBtnWidth = (availableWidth - (2 * gap)) // 3
-charBtnHeight = 70
+    def change_model(self):
+        self.prefer_profile = not self.prefer_profile
 
-rowStart = (screenWidth - availableWidth) // 2
+    def entries(self):
+        if self.scene == 'main':
+            return [('Start Game', lambda:self.go('mode')), ('Options',lambda:self.go('options')), ('Quit',self.quit)]
+        if self.scene == 'mode':
+            return [('Gauntlet',self.choose_character), ('Level Select',self.level_select), ('Back',self.back)]
+        if self.scene == 'character':
+            return [('Elsa',self.start_level), ('Back',self.back)]
+        if self.scene == 'levels':
+            return [(f'{l.number:02d} {l.name}',lambda i=i:self.choose_character(i)) for i,l in enumerate(self.levels)] + [('Back',self.back)]
+        if self.scene == 'options':
+            return [(f'Music volume  {int(self.volume*100)}%',self.change_volume),
+                    ('Use '+('Level soundtrack' if self.song_choice!='demo' else 'Last Christmas'),self.songs_option),
+                    ('Twin  '+('Auto' if self.prefer_profile else 'Live simulation'),self.change_model), ('Back',self.back)]
+        if self.scene == 'paused':
+            return [('Resume',self.pause), ('Restart',self.start_level), ('Main Menu',self.leave_level)]
+        if self.scene == 'crashed':
+            return [('Retry',self.start_level), ('Main Menu',self.leave_level)]
+        if self.scene == 'complete' and self.mode=='gauntlet' and self.level_index+1 < len(self.levels):
+            return [('Next Level',self.next_level), ('Replay',self.start_level), ('Main Menu',self.leave_level)]
+        if self.scene == 'complete':
+            return [('Replay',self.start_level), ('Main Menu',self.leave_level)]
+        return []
 
-char1Btn = pygame.Rect(rowStart, 0, charBtnWidth, charBtnHeight)
-char2Btn = pygame.Rect(rowStart + charBtnWidth + gap, 0, charBtnWidth, charBtnHeight)
-char3Btn = pygame.Rect(rowStart + (charBtnWidth + gap) * 2, 0, charBtnWidth, charBtnHeight)
+    def next_level(self):
+        self.level_index += 1
+        self.start_level()
 
-char1Btn.centery = startBtn.centery
-char2Btn.centery = startBtn.centery
-char3Btn.centery = startBtn.centery
+    def back(self):
+        if self.scene == 'play':
+            self.pause()
+        elif self.scene == 'paused':
+            self.pause()
+        elif self.scene in ('crashed','complete'):
+            self.leave_level()
+        else:
+            self.notice = ''
+            self.go({'levels':'mode','character':'levels' if self.mode=='single' else 'mode'}.get(self.scene,'main'))
 
-textWidth = charBtnWidth - 30
+    def quit(self):
+        self.running = False
 
-char1Font = fitText("Elsa", fontPath, 50, textWidth)
-char2Font = fitText("Hugh's Char", fontPath, 50, textWidth)
-char3Font = fitText("Yaun-Shuo's Char", fontPath, 50, textWidth)
+    def leave_level(self):
+        self.stop_music()
+        self.notice = ''
+        self.go('main')
 
-selectedCharacter=0
-#char 0,1,2 for 3 characters
+    def stop_music(self):
+        if self.audio_ok:
+            pg.mixer.music.stop()
+            pg.mixer.music.unload()
+        self.music_buffer = None
 
-char1Text = char1Font.render("Elsa", True, "white")
-char2Text = char2Font.render("Hugh's Char", True, "white")
-char3Text = char3Font.render("Yaun-Shuo's Char", True, "white")
+    def pause(self):
+        resume = self.scene == 'paused'
+        self.go('play' if resume else 'paused')
+        if self.audio_ok:
+            pg.mixer.music.unpause() if resume else pg.mixer.music.pause()
 
-char1TextRect=char1Text.get_rect(center=char1Btn.center)
-char2TextRect=char2Text.get_rect(center=char2Btn.center)
-char3TextRect=char3Text.get_rect(center=char3Btn.center)
+    def start_level(self):
+        self.level = self.levels[self.level_index]
+        first_choice = last_christmas_path() if self.song_choice=='last_christmas' else None
+        song_path = find_wave(first_choice or SONGS/self.level.song)
+        try:
+            key = song_path, song_path.stat().st_mtime_ns
+            if key not in self.tracks:
+                name = 'Last Christmas' if first_choice else self.level.name
+                self.tracks[key] = analyzeSong(song_path,name)
+            self.track = use_catalog_tempo(self.tracks[key],None if first_choice else self.level)
+        except (OSError,EOFError,ValueError,wave.Error) as err:
+            self.notice = str(err)
+            return
+        self.twin = LiveTwin()
+        self.status = ''
+        self.artist_bpm = self.track.nominal_bpm
+        self.planned_seconds = self.level.seconds
+        candidate = ROOT/'Profiles'/f'{Path(wave_name(song_path)).stem}.csv'
+        if self.prefer_profile and candidate.exists():
+            try:
+                self.twin = ProfileTwin(candidate,self.track,self.planned_seconds)
+            except (OSError,ValueError,KeyError,TypeError) as err:
+                self.status = f'Profile skipped: {err}'
+        self.play_x,self.player_y = self.level.spawn
+        self.player_x = self.play_x
+        self.elapsed = self.model_time = 0.0
+        self.next_log = LOG_INTERVAL_S
+        self.collected = set()
+        self.history.clear()
+        self.log.clear()
+        self.live_data = False
+        self.notice = ''
+        if self.audio_ok:
+            try:
+                self.stop_music()
+                if song_path.suffix == '.gz':
+                    self.music_buffer = BytesIO(read_wave_bytes(song_path))
+                    pg.mixer.music.load(self.music_buffer, 'wav')
+                else:
+                    pg.mixer.music.load(str(song_path))
+                pg.mixer.music.set_volume(self.volume)
+                loops = max(0,ceil((self.planned_seconds or self.track.duration)/self.track.duration)-1)
+                pg.mixer.music.play(loops)
+            except (pg.error,OSError,EOFError) as err:
+                self.audio_ok = False
+                self.music_buffer = None
+                self.status = f'Audio unavailable: {err}'
+        elif not self.status:
+            self.status = 'Audio device unavailable. Running with the song analysis clock.'
+        self.read_signals(0)
+        self.go('play')
+        self.capture('game_clock',0)
 
-gameModes=["gauntlet","levelSelect"]
+    def read_signals(self, time):
+        # A finish line may be rounded up by one tile. Hold the final in-song sample
+        # while the player reaches it instead of reporting an extra audio loop.
+        self.signal_time = min(time,self.planned_seconds-DT) if self.planned_seconds else time
+        self.song_loop,self.song_time = divmod(self.signal_time,self.track.duration)
+        self.pitch,self.bpm = self.track.at(self.song_time)
+        _,self.control_bpm = self.track.controller_input(self.song_time)
+        self.tempo_evidence,self.tempo_fallback = self.track.diagnostics(self.song_time)
+        self.angle_ref,self.temp_ref = references(self.pitch,self.control_bpm)
+        self.sample = self.twin.update(self.signal_time,self.track)
+        self.scroll_speed = scroll_speed(self.level.speed,self.sample.temp)
+        self.motor_drift = -76*clip(self.sample.angle/24,-1,1)
 
-playingLevel=False
-guantletLevel=1
-playerX=0
-playerY=0
-playerWidth=200
-playerHeight=300
-tileSize=50
+    def capture(self, clock_source, manual):
+        distance = self.player_x-self.play_x
+        point = Reading(
+            self.elapsed,self.signal_time,self.song_time,int(self.song_loop),clock_source,
+            self.pitch or None,int(self.pitch>0),self.bpm,self.control_bpm,self.artist_bpm,
+            self.tempo_evidence,self.tempo_fallback,
+            self.angle_ref,self.sample.angle,self.angle_ref-self.sample.angle,self.sample.angular_velocity,
+            self.sample.motor_duty,self.temp_ref,self.sample.temp,self.temp_ref-self.sample.temp,
+            self.sample.heater_command,self.sample.heater_delayed,self.scroll_speed,distance,
+            100*distance/(self.level.finish-self.play_x),self.player_y,manual,self.motor_drift,
+            len(self.collected),self.scene)
+        self.history.append(point)
+        self.log.append(point)
 
-playerRect=None
-playerImage=None
-playerSpeed=10
-
-#level camera renderer
-cameraY=0
-cameraX = 0.0
-wallTile=pygame.image.load(Root/"Pics"/"Level"/"Bricks.png").convert_alpha()
-
-#song analyzation Pitch
-songAnalysisIndex=0
-dummyTempOutput = 0.0
-#song analyzation BPM
-maxTreadmillSpeed = 10
-
-def findPlayerStart(theMap):
-    playerRow=-1
-    playerCol=-1
-    for row in range(len(theMap)):
-        for col in range(len(theMap[row])):
-            if theMap[row][col]=="S":
-                playerRow=row
-                playerCol=col
+    def tick(self, dt, manual=0.0):
+        if self.scene != 'play':
+            return
+        self.elapsed += dt
+        mixer_ms = pg.mixer.music.get_pos() if self.audio_ok and not self.smoke else -1
+        # Reject clock discontinuities while SDL is starting or resuming.
+        use_audio_clock = mixer_ms>=0 and abs(mixer_ms/1000-self.elapsed)<.25
+        time = mixer_ms/1000 if use_audio_clock else self.elapsed
+        clock_source = 'audio_transport' if use_audio_clock else 'game_clock'
+        if time<self.model_time:
+            clock_source = 'monotone_hold'
+        self.model_time = max(self.model_time,time)
+        self.read_signals(self.model_time)
+        self.player_x = min(self.level.finish,self.player_x+self.scroll_speed*dt)
+        self.player_y = clip(self.player_y+(manual*312+self.motor_drift)*dt, TILE+25, HEIGHT-TILE-25)
+        p = pg.Rect(round(self.player_x)-36,round(self.player_y)-23,72,46)
+        for tile,x,y in self.level.view(p.left,p.right,p.top,p.bottom):
+            box = pg.Rect(x*TILE,y*TILE,TILE,TILE)
+            if tile=='*':
+                if p.colliderect(box.inflate(-12,-12)):
+                    self.collected.add((x,y))
+            elif p.colliderect(box):
+                self.stop_music()
+                self.go('crashed')
                 break
-    return playerRow,playerCol
+        if (self.scene=='play' and self.player_x>=self.level.finish
+                and self.model_time>=(self.planned_seconds or 0)):
+            self.stop_music()
+            self.go('complete')
+        if self.elapsed+1e-8>=self.next_log or self.scene!='play':
+            self.capture(clock_source,manual)
+            self.next_log += LOG_INTERVAL_S
 
-def spawnPlayer(theMap,imagePath):
-    spawnRow,spawnCol=findPlayerStart(theMap)
-    playerX= spawnCol*tileSize 
-    playerY= spawnRow*tileSize
-    playerImage=pygame.image.load(imagePath).convert_alpha()
-    playerRect=playerImage.get_rect()
-    playerRect.topleft = (playerX, playerY)
-    return playerImage,playerRect
+    def menu_rects(self):
+        items = self.entries()
+        if self.scene == 'levels':
+            return [(pg.Rect(174+(i%2)*471,205+(i//2)*61,450,50),label,action)
+                    for i,(label,action) in enumerate(items)]
+        ys = {'main':(360,450,540),'mode':(330,405,480),'character':(390,465)}
+        centers = ys.get(self.scene,tuple(310+66*i for i in range(len(items))))
+        return [(pg.Rect(WIDTH//2-250,y-28,500,56),label,action) for y,(label,action) in zip(centers,items)]
 
-def loadLevel(fileName):
-    levelMap = []
+    def activate(self,index=None):
+        entries = self.entries()
+        if entries:
+            index = self.selected if index is None else index
+            entries[index][1]()
 
-    with open(fileName, "r") as file:
-        for line in file:
-            row = list(line.strip())
-            levelMap.append(row)
+    def navigate(self,delta):
+        count = len(self.entries())
+        if count:
+            self.selected = (self.selected+delta)%count
 
-    return levelMap
+    def save_log(self):
+        if not self.log:
+            return
+        meta = {'model_source':self.twin.label,'profile_version':getattr(self.twin,'version',None),
+                'level':self.level.number,'level_name':self.level.name,'run_state':self.scene,
+                'song_file':wave_name(self.track.path),'track_sha256':self.track.digest,
+                'wav_duration_s':self.track.duration,'planned_course_duration_s':self.planned_seconds,
+                'nominal_log_sample_s':LOG_INTERVAL_S,'model_sample_s':DT,
+                'artist_nominal_bpm':self.artist_bpm,
+                'tempo_input_source':'artist_nominal' if self.artist_bpm is not None else 'estimated'}
+        try:
+            path = save_run(ROOT/'Logs',self.log,meta)
+            self.status = f'Saved CSV + JSON in Logs/{path.stem}'
+        except (OSError,ValueError) as err:
+            self.status = f'Save failed: {err}'
+        self.notice = self.status
 
-def drawLevelMap(theMap,cameraY,cameraX):
-    mapWidth=len(theMap[0])*tileSize
+    def events(self, events):
+        for e in events:
+            if e.type==pg.QUIT:
+                self.quit()
+            elif e.type==pg.JOYDEVICEADDED:
+                self.bind_controller()
+            elif e.type==pg.JOYDEVICEREMOVED and self.controller and e.instance_id==self.controller.get_instance_id():
+                self.controller,self.axis_previous = None,0
+                self.bind_controller()
+            elif e.type==pg.KEYDOWN:
+                if e.key==pg.K_ESCAPE:
+                    self.back()
+                elif self.scene=='play' and e.key in (pg.K_TAB,pg.K_F1):
+                    self.live_data = not self.live_data
+                elif e.key==pg.K_l and self.scene in ('play','paused','crashed','complete'):
+                    self.save_log()
+                elif e.key==pg.K_p and self.scene in ('play','paused'):
+                    self.pause()
+                elif e.key in (pg.K_RETURN,pg.K_KP_ENTER,pg.K_SPACE):
+                    self.activate()
+                elif e.key in (pg.K_UP,pg.K_w,pg.K_DOWN,pg.K_s):
+                    row = -1 if e.key in (pg.K_UP,pg.K_w) else 1
+                    self.navigate(row*(2 if self.scene=='levels' else 1))
+                elif e.key in (pg.K_LEFT,pg.K_RIGHT):
+                    self.navigate(-1 if e.key==pg.K_LEFT else 1)
+            elif e.type in (pg.MOUSEMOTION,pg.MOUSEBUTTONDOWN):
+                clicked = e.type==pg.MOUSEBUTTONDOWN and e.button==1
+                for i,(rect,_,_) in enumerate(self.menu_rects()):
+                    if rect.collidepoint(e.pos):
+                        self.selected=i
+                        if clicked:
+                            self.activate(i)
+                        break
+                if clicked and self.scene=='play':
+                    if self.live_button.collidepoint(e.pos):
+                        self.live_data=not self.live_data
+                    elif self.pause_button.collidepoint(e.pos):
+                        self.pause()
+            elif e.type==pg.JOYHATMOTION and self.scene!='play':
+                x,y = e.value
+                if x or y:
+                    self.navigate(x or -y*(2 if self.scene=='levels' else 1))
+            elif e.type==pg.JOYBUTTONDOWN:
+                if e.button==0:
+                    self.activate()
+                elif e.button in (1,7):
+                    self.back()
+                elif e.button==3 and self.scene=='play':
+                    self.live_data=not self.live_data
 
-    for row in range(len(theMap)):
-        for col in range(len(theMap[row])):
-            tile = theMap[row][col]
-            worldX = col * tileSize
-            worldY = row * tileSize
-            #screenX=worldX-cameraX
-            screenY=worldY-cameraY
+    def update_controller(self):
+        y = self.controller.get_axis(1) if self.controller and self.controller.get_numaxes()>1 else 0
+        zone = -1 if y<-.38 else 1 if y>.38 else 0
+        if zone and not self.axis_previous:
+            self.navigate(zone*(2 if self.scene=='levels' else 1))
+        self.axis_previous = zone
+        keys = pg.key.get_pressed()
+        manual = int(keys[pg.K_DOWN] or keys[pg.K_s])-int(keys[pg.K_UP] or keys[pg.K_w])
+        return manual or (y if abs(y)>.16 else 0)
 
-            #seamless treadmill
-            # First copy of Level 1
-            screenX1 = worldX - cameraX
-
-            # Second copy immediately after Level 1
-            screenX2 = screenX1 + mapWidth
-
-            tileRect1 = pygame.Rect(screenX1,screenY,tileSize,tileSize)
-            tileRect2 = pygame.Rect(screenX2,screenY,tileSize,tileSize)
-            if tile == "S":
-                pygame.draw.rect(screen,"green",tileRect1)
-                pygame.draw.rect(screen,"green",tileRect2)
-            if tile == "1":
-                screen.blit(wallTile,tileRect1)
-                screen.blit(wallTile,tileRect2)
-
-def plotPitch(pitchFrequency, sampleRate):
-
-    pitchTime = librosa.times_like(
-        pitchFrequency,
-        sr=sampleRate
-    )
-
-    plt.plot(pitchTime, pitchFrequency)
-    plt.xlabel("Time (seconds)")
-    plt.ylabel("Pitch (Hz)")
-    plt.show()
-
-def plotTempo(localTempo, sampleRate):
-
-    tempoTime = librosa.times_like(
-        localTempo,
-        sr=sampleRate,
-        hop_length=512
-    )
-
-    plt.plot(tempoTime, localTempo)
-    plt.xlabel("Time (seconds)")
-    plt.ylabel("Local Tempo (BPM)")
-    plt.title("Local Tempo Over Song")
-    plt.show()
-
-def normalizePitch(pitch):
-    minPitch = librosa.note_to_hz("C1")
-    maxPitch = librosa.note_to_hz("C7")
-    normalizedPitch = 2 * (np.log2(pitch / minPitch) / np.log2(maxPitch / minPitch)) - 1
-    return normalizedPitch
-
-def normalizeTempo(tempo):
-    maxTempo = 200.0
-    normalizedTempo = tempo / maxTempo
-    # Saturate between 0 and 1
-    normalizedTempo = max(0.0, min(normalizedTempo, 1.0))
-    return normalizedTempo
-
-def analyzeSong(theSong):
-    #load the song, combine Audacity Stereo enabled audio to mono for processing
-    songData,sampleRate=librosa.load(theSong,sr=None,mono=True)
-    #Id pitch frequences that range from C2 to C7
-    pitchFrequency,pitchFlag,pitchConfidence=librosa.pyin(songData,fmin=librosa.note_to_hz("C1"),fmax=librosa.note_to_hz("C7"),sr=sampleRate,frame_length=4096,hop_length=512)
-    #BPM analyzation
-    tempoCap, beatFrames=librosa.beat.beat_track(y=songData,sr=sampleRate)
-    print("Detected BMP: ",tempoCap)
-    localTempo=librosa.feature.tempo(y=songData,sr=sampleRate,hop_length=512,aggregate=None)
-
-    return pitchFrequency,pitchFlag,pitchConfidence,sampleRate,tempoCap,localTempo
-
-def playLevel(character,level,playerImg,playerRect,theMap,cameraY,cameraX):
-    screen.fill("black")
-    testText=menuFont.render(f"character {character} - level {level}",True,"white")
-    drawLevelMap(theMap,cameraY,cameraX)
-    playerScreenY = playerRect.y - cameraY
-    #screen.blit(testText,(100,100))
-    screen.blit(playerImg,(playerRect.x,playerScreenY))
-
-def startLevelManager(character,gameMode,level):
-    if gameMode=="gauntlet":
-        if level==-1:
-            level=1
-            levelPath=Root/"Levels"/"Level1.txt"
-            levelMap = loadLevel(levelPath)
-            playerStartRow,playerStartCol=findPlayerStart(levelMap)
-            #analyze song for level
-            songPath=Root/"Levels"/"Songs"/"Caged_Elephant_NoRestForTheWicked.wav"
-            songPitch,songPitchFlag,songPitchConfidence,sampleRate,tempoCap,localTempo=analyzeSong(songPath)
-    else:
-        pass
-    return level, levelMap,songPitch,songPitchFlag,songPitchConfidence,sampleRate,songPath,tempoCap,localTempo
-#Collision Detection
-def getSolidTiles(levelMap):
-    solidTiles = []
-    for row in range(len(levelMap)):
-        for col in range(len(levelMap[row])):
-            if levelMap[row][col] == "1":
-                tileRect = pygame.Rect(col * tileSize,row * tileSize,tileSize,tileSize)
-                solidTiles.append(tileRect)
-    return solidTiles
-
-#start game loop
-while running:
-    # ========================================================
-    # READ XBOX CONTROLLER
-    # ========================================================
-
-    # Ask Windows for the current state of Xbox controller 0.
-    controllerResult = XInputGetState(
-        0,
-        ctypes.byref(controllerState)
-    )
-
-
-    # 0 means Windows successfully read the controller.
-    if controllerResult == 0:
-
-        # Get the actual controller data.
-        gamepad = controllerState.Gamepad
-
-
-        # ----------------------------------------------------
-        # LEFT JOYSTICK
-        # ----------------------------------------------------
-
-        leftX = gamepad.sThumbLX
-        leftY = gamepad.sThumbLY
-
-
-        # ----------------------------------------------------
-        # RIGHT JOYSTICK
-        # ----------------------------------------------------
-
-        rightX = gamepad.sThumbRX
-        rightY = gamepad.sThumbRY
-
-
-        # ----------------------------------------------------
-        # TRIGGERS
-        # ----------------------------------------------------
-
-        leftTrigger = gamepad.bLeftTrigger
-        rightTrigger = gamepad.bRightTrigger
-
-
-        # ----------------------------------------------------
-        # TEMPORARY CONTROLLER TESTING
-        # ----------------------------------------------------
-
-        # Left joystick
-        if abs(leftX) > 8000 or abs(leftY) > 8000:
-            print("Left Stick:", leftX, leftY)
-
-        # Right joystick
-        if abs(rightX) > 8000 or abs(rightY) > 8000:
-            print("Right Stick:", rightX, rightY)
-
-        # Left trigger
-        if leftTrigger > 30:
-            print("LEFT TRIGGER:", leftTrigger)
-
-        # Right trigger
-        if rightTrigger > 30:
-            print("RIGHT TRIGGER:", rightTrigger)
-
-        # A button
-        if gamepad.wButtons & A_BUTTON:
-            print("A BUTTON")
-            #Quit Action
-            if(aButtonPressed ==False):
-                if(mainMenu==True and selectedButton==2):
-                    running = False
-                elif(mainMenu==True and selectedButton==1):
-                    options=True
-                elif(mainMenu==True and selectedButton==0):
-                    gameMode=True
-                    selectedButton=3
-                elif(gameMode==True and selectedButton==3):
-                    gameMode=False
-                    characterSelect=True
-                    selectedCharacter=0
-                elif(characterSelect==True and selectedCharacter==0):
-                    characterSelect=False
-                    guantletLevel,levelMap,songPitchFrequency,songPitchFlag,songPitchConfidence,sampleRate,songPath,tempoCap,localTempo=startLevelManager(0,gameModes[0],-1)
-                    # TEMPORARY DIAGNOSTIC
-                    #plotPitch(songPitchFrequency,sampleRate)
-                    #plotTempo(localTempo, sampleRate)
-                    playerPath=Root/"Pics"/"Chars"/"char1.png"
-                    playerImage, playerRect=spawnPlayer(levelMap,playerPath)
-                    mapHeight = len(levelMap) * tileSize
-                    cameraY = mapHeight - screenHeight
-                    solidTiles = getSolidTiles(levelMap)
-                    pygame.mixer.music.load(songPath)
-                    pygame.mixer.music.play()
-                    playingLevel=True
-                aButtonPressed=True
+    def menu(self):
+        dark = self.scene in ('paused','crashed','complete')
+        if dark:
+            shade=pg.Surface((WIDTH,HEIGHT),pg.SRCALPHA)
+            shade.fill((12,8,21,225))
+            self.screen.blit(shade,(0,0))
         else:
-            aButtonPressed=False
+            self.screen.blit(self.background,(0,0))
+            shade=pg.Surface((WIDTH,HEIGHT),pg.SRCALPHA)
+            shade.fill((20,12,24,90))
+            self.screen.blit(shade,(0,0))
+        header = {'main':'YOUR HAPPY PAWS','mode':'GAME MODE','options':'OPTIONS','levels':'LEVEL SELECT',
+                  'character':'CHOOSE CHARACTER','paused':'PAUSED','crashed':'TRY AGAIN','complete':'LEVEL CLEAR'}
+        self.text(header[self.scene],54 if self.scene=='main' else 38,WIDTH//2,103,center=True)
+        if self.scene=='character':
+            self.screen.blit(self.cat,self.cat.get_rect(center=(WIDTH//2,236)))
+            self.text(self.levels[self.level_index].name,20,WIDTH//2,312,center=True)
+        elif self.scene in ('crashed','complete'):
+            self.text(f'{len(self.collected)} treats   /   {self.elapsed:.1f} seconds',20,WIDTH//2,205,center=True)
+        for i,(rect,label,_) in enumerate(self.menu_rects()):
+            active=i==self.selected
+            pg.draw.rect(self.screen,'#4a2f60' if active else INK,rect)
+            pg.draw.rect(self.screen,PURPLE if active else '#62516e',rect,3 if active else 1)
+            self.text(label,20 if self.scene in ('options','levels') else 24,*rect.center,center=True)
+        footer=self.notice or 'Arrows + Enter / Click / Xbox A + B'
+        pg.draw.rect(self.screen,INK,(0,665,WIDTH,55))
+        self.text(footer,24,WIDTH//2,692,center=True,pixel=False)
 
-        # B button
-        if gamepad.wButtons & B_BUTTON:
-            print("B BUTTON")
-            if(bButtonPressed==False):
-                if options==True:
-                    options=False
-                elif gameMode==True:
-                    selectedButton=0
-                    gameMode=False
-                elif characterSelect==True:
-                    characterSelect=False
-                    gameMode=True
-                    selectedButton=3
-                elif mainMenu==True:
-                    selectedButton=0
-                bButtonPressed=True
-        else:
-            bButtonPressed=False
+    def draw_world(self):
+        self.screen.fill('#100e18')
+        view=self.player_x-START_X
+        pg.draw.rect(self.screen,'#1a1325',(0,HEIGHT//2,WIDTH,HEIGHT//2))
+        for tile,x,y in self.level.view(view,view+WIDTH):
+            if tile=='*' and (x,y) in self.collected:
+                continue
+            image = {'1':self.brick,'X':self.hazard,'*':self.coin}[tile]
+            if tile=='X' and y+1<len(self.level.tiles) and self.level.tiles[y+1][x] in '0*SF':
+                image = self.hazard_down
+            self.screen.blit(image,(round(x*TILE-view),y*TILE))
+        goal=round(self.level.finish-view)
+        if -24<=goal<=WIDTH:
+            for y in range(TILE,HEIGHT-TILE,TILE):
+                self.screen.blit(self.finish_tile,(goal,y))
+        self.screen.blit(self.cat,self.cat.get_rect(center=(START_X,round(self.player_y))))
+        pg.draw.rect(self.screen,INK,(0,0,WIDTH,67))
+        self.text(f'{self.level.number:02d}  {self.level.name.upper()}',16,17,16)
+        self.text(f'TREATS {len(self.collected):02d}',13,18,42,GOLD)
+        ratio=clip((self.player_x-self.play_x)/(self.level.finish-self.play_x),0,1)
+        pg.draw.rect(self.screen,'#42354f',(236,47,270,6))
+        pg.draw.rect(self.screen,PURPLE,(236,47,round(270*ratio),6))
+        self.overlay_button(self.pause_button,'Pause')
+        self.overlay_button(self.live_button,'Live Data',self.live_data)
+        self.screen.blit(self.footer,(0,HEIGHT-34))
+        self.text('UP DOWN / W S',13,17,HEIGHT-27)
+        self.text(self.status or self.track.name,20,260,HEIGHT-26,color=MUTED,pixel=False)
+        if self.live_data:
+            self.panel()
 
-        # X button
-        if gamepad.wButtons & X_BUTTON:
-            print("X BUTTON")
+    def overlay_button(self,rect,label,active=False):
+        pg.draw.rect(self.screen,'#4a2f60' if active else PANEL,rect,border_radius=4)
+        pg.draw.rect(self.screen,PURPLE if active else '#56416b',rect,1,border_radius=4)
+        self.text(label,20,*rect.center,center=True,pixel=False)
 
-        # Y button
-        if gamepad.wButtons & Y_BUTTON:
-            print("Y BUTTON")
+    def chart(self,rect,cols,minimum,maximum):
+        pg.draw.rect(self.screen,'#171020',rect,border_radius=4)
+        plot = pg.Rect(rect.x,rect.y+4,rect.width-35,rect.height-8)
+        for fraction in (0,.5,1):
+            y=plot.y+round(fraction*(plot.height-1))
+            pg.draw.line(self.screen,'#34283d',(plot.x,y),(plot.right,y))
+            label=maximum-(maximum-minimum)*fraction
+            self.text(f'{label:g}',14,plot.right+5,y-6,MUTED,pixel=False)
+        if len(self.history)<2:
+            return
+        rows=list(self.history)
+        start=rows[-1].elapsed_s-10
+        for index,color in zip(cols,(MUTED,PURPLE)):
+            points=[(plot.x+round(clip((r.elapsed_s-start)/10,0,1)*(plot.width-1)),
+                     plot.bottom-1-round(clip((getattr(r,index)-minimum)/(maximum-minimum),0,1)*(plot.height-1)))
+                    for r in rows]
+            if index==cols[0]:
+                for i in range(1,len(points),2):
+                    pg.draw.line(self.screen,color,points[i-1],points[i],1)
+            else:
+                pg.draw.lines(self.screen,color,False,points,2)
 
-        # D-pad Up
-        if gamepad.wButtons & DPAD_UP:
-            print("DPAD UP")
-            if mainMenu==True and gameMode==False and dpadPressedVertical==False:
-                selectedButton = selectedButton-1
-                if selectedButton < 0:
-                    selectedButton=2
-                dpadPressedVertical=True
-            elif gameMode==True and dpadPressedVertical==False:
-                if selectedButton==3:
-                    selectedButton=4
-                else:
-                    selectedButton=3
-                dpadPressedVertical=True
-        # D-pad Down
-        elif gamepad.wButtons & DPAD_DOWN:
-            print("DPAD DOWN")
-            if mainMenu==True and gameMode==False and dpadPressedVertical==False:
-                selectedButton +=1
-                if selectedButton >2:
-                    selectedButton=0
-                dpadPressedVertical=True
-            elif gameMode==True and dpadPressedVertical==False:
-                if selectedButton==3:
-                    selectedButton=4
-                else:
-                    selectedButton=3
-                dpadPressedVertical=True
-        else:
-            dpadPressedVertical=False
+    def panel_row(self, metrics, x, y):
+        for i,(label,value) in enumerate(metrics):
+            left=x+17+i*140
+            self.text(label,17,left,y,MUTED,pixel=False)
+            self.text(value,24,left,y+16,pixel=False)
 
-        # D-pad Left
-        if gamepad.wButtons & DPAD_LEFT:
-            print("DPAD LEFT")
-            if characterSelect==True and dpadPressedHorizontal==False:
-                selectedCharacter =selectedCharacter-1
-                if selectedCharacter <0:
-                    selectedCharacter=2
-                dpadPressedHorizontal=True
-        # D-pad Right
-        elif gamepad.wButtons & DPAD_RIGHT:
-            print("DPAD RIGHT")
-            if characterSelect==True and dpadPressedHorizontal==False:
-                selectedCharacter +=1
-                if selectedCharacter >2:
-                    selectedCharacter=0
-                dpadPressedHorizontal =True
-        else:
-            dpadPressedHorizontal=False
-    screen.blit(background, (0, 0))
-    #run this if we are using the main menu
-    if mainMenu == True and options==False and gameMode==False and characterSelect==False and playingLevel==False:
-        #draw Title
-        screen.blit(titleText,titleTextRect)
-        #draw start button
-        
-        if selectedButton==0:
-            pygame.draw.rect(screen, "gray", startBtn)
-        else:
-            pygame.draw.rect(screen,"black",startBtn)
-        
-        screen.blit(startText, startTextRect)
-        
-        #draw option button
-        if selectedButton==1:
-            pygame.draw.rect(screen,"gray",optionBtn)
-        else:
-            pygame.draw.rect(screen,"black",optionBtn)
-        screen.blit(optionText, optionTextRect)
-        #draw exit button
-        if selectedButton==2:
-            pygame.draw.rect(screen,"gray",quitBtn)
-        else:
-            pygame.draw.rect(screen,"black",quitBtn)
-        screen.blit(quitText, quitTextRect)
+    def panel(self):
+        x=WIDTH-462
+        bounds=pg.Rect(x,76,445,575)
+        pg.draw.rect(self.screen,PANEL,bounds,border_radius=8)
+        pg.draw.rect(self.screen,'#635176',bounds,1,border_radius=8)
+        self.text('LIVE DATA',16,x+17,94,PURPLE)
+        self.text(self.twin.label,18,x+236,96,MUTED,pixel=False)
+        pitch=f'{self.pitch:.1f} Hz' if self.pitch else 'Unvoiced'
+        self.panel_row((('SONG TIME',f'{self.song_time:.2f} s'),('PITCH',pitch),('EST. TEMPO',f'{self.bpm:.1f} BPM')),x,127)
+        reference='author' if self.artist_bpm is not None else 'estimate'
+        evidence=f'Control {self.control_bpm:.0f} BPM ({reference})   |   Tempo correlation {self.tempo_evidence:.2f}'
+        if self.tempo_fallback>.01:
+            evidence+=f'   |   Fallback {100*self.tempo_fallback:.0f}%'
+        self.text(evidence,17,x+17,172,MUTED,pixel=False)
 
-        #selectedButton=0 Start
-        #selectedButton=1 Options
-        #selectdButton=2 Quit
-    #run this if using options
-    elif options==True:
-        pygame.draw.rect(screen,"gray",outOfOrderSign)
-        
-        text1Rect = outOfOrderText1.get_rect(center=(outOfOrderSign.centerx, outOfOrderSign.centery - 45))
+        self.text('Motor angle [deg]',22,x+17,205,PURPLE,pixel=False)
+        self.panel_row((('TARGET',f'{self.angle_ref:+.2f}°'),('RESPONSE',f'{self.sample.angle:+.2f}°'),
+                        ('ERROR',f'{self.angle_ref-self.sample.angle:+.2f}°')),x,229)
+        self.chart(pg.Rect(x+17,269,411,42),('angle_ref_deg','angle_deg'),-28,28)
+        velocity=self.format_signal(self.sample.angular_velocity,'+.1f','°/s')
+        duty=self.format_signal(self.sample.motor_duty,'+.1f','%')
+        self.text(f'Angular velocity {velocity}   |   Signed duty {duty}',20,x+17,319,pixel=False)
 
-        text2Rect = outOfOrderText2.get_rect(center=(outOfOrderSign.centerx, outOfOrderSign.centery + 45))
+        self.text('Heater temperature [°C]',22,x+17,356,PURPLE,pixel=False)
+        self.panel_row((('TARGET',f'{self.temp_ref:.2f} °C'),('RESPONSE',f'{self.sample.temp:.2f} °C'),
+                        ('ERROR',f'{self.temp_ref-self.sample.temp:+.2f} °C')),x,380)
+        self.chart(pg.Rect(x+17,420,411,42),('temp_ref_c','temp_c'),22,46)
+        command=self.format_signal(self.sample.heater_command,'.1f','%')
+        delayed=self.format_signal(self.sample.heater_delayed,'.1f','%')
+        self.text(f'Duty command {command}   |   Delayed input {delayed}',20,x+17,470,pixel=False)
 
-        screen.blit(outOfOrderText1, text1Rect)
-        screen.blit(outOfOrderText2, text2Rect)
-    elif gameMode==True and characterSelect==False:
-        #selectedButton=3 Gauntlet
-        #selectdButton=4 Level Select
+        angle_error=rms([point.angle_error_deg for point in self.history]) or 0
+        temp_error=rms([point.temp_error_c for point in self.history]) or 0
+        self.text(f'Tracking RMS   {angle_error:.2f}° motor   /   {temp_error:.2f} °C heater',20,x+17,513,pixel=False)
+        self.text(f'Scroll {self.scroll_speed:.1f} px/s   |   Run {self.elapsed:.2f} s   |   Loop {int(self.song_loop)+1}',20,x+17,546,GOLD,pixel=False)
+        self.text('Past 10 s   /   Dotted target   /   Solid model',18,x+17,585,MUTED,pixel=False)
+        self.text('L  Export CSV + JSON',18,x+17,616,PURPLE,pixel=False)
 
-        if selectedButton==3:
-            pygame.draw.rect(screen, "gray", guantletBtn)
-        else:
-            pygame.draw.rect(screen,"black",guantletBtn)
-        screen.blit(gauntletText, guantletTextRect)
+    @staticmethod
+    def format_signal(value, spec, unit):
+        return f'{value:{spec}}{unit}' if value is not None else '--'
 
-        if selectedButton==4:
-            pygame.draw.rect(screen, "gray", levelSelectBtn)
-        else:
-            pygame.draw.rect(screen,"black",levelSelectBtn)
-        screen.blit(levelSelectText, levelSelectTextRect)
-    elif characterSelect==True:
-        if selectedCharacter==0:
-            pygame.draw.rect(screen,"grey",char1Btn)
-        else:
-            pygame.draw.rect(screen,"black",char1Btn)
-        screen.blit(char1Text, char1TextRect)
+    def render(self):
+        if self.scene in ('play','paused','crashed','complete'):
+            self.draw_world()
+        if self.scene!='play':
+            self.menu()
+        pg.display.flip()
 
-        if selectedCharacter==1:
-            pygame.draw.rect(screen,"gray",char2Btn)
-        else:
-            pygame.draw.rect(screen,"black",char2Btn)
-        screen.blit(char2Text, char2TextRect)
+    def run(self):
+        while self.running:
+            dt=min(.04,self.clock.tick(60)/1000)
+            self.events(pg.event.get())
+            self.tick(dt,self.update_controller())
+            self.render()
 
-        if selectedCharacter==2:
-            pygame.draw.rect(screen,"gray",char3Btn)
-        else:
-            pygame.draw.rect(screen,"black",char3Btn)
-        screen.blit(char3Text, char3TextRect)
-    elif playingLevel==True:
-        #Get motor/virtual input
-        #READ RAW PITCH DATA
-        songTimeMS=pygame.mixer.music.get_pos()
-        if songTimeMS >= 0:#len(songPitchFrequency):
-            #convert MS to seconds
-            songTimeSeconds=songTimeMS/1000.0
-            songAnalysisIndex=int(songTimeSeconds*sampleRate/512)
-            if songAnalysisIndex < len(songPitchFrequency):
-                currentPitch = songPitchFrequency[songAnalysisIndex]
-                if not np.isnan(currentPitch):
-                    virtualInput = normalizePitch(currentPitch)
-                    # TEMPORARY: pretend motor perfectly tracks reference
-                    dummyMotorOutput = virtualInput
 
-                    oldy=playerRect.y
-                    #move relative to current player pos
-                    playerRect.y -= dummyMotorOutput*playerSpeed
+def main():
+    if len(sys.argv)>2 and sys.argv[1]=='--export-inputs':
+        track=analyzeSong(Path(sys.argv[2]))
+        name=wave_name(track.path)
+        path=ROOT/'Inputs'/f'{Path(name).stem}.csv'
+        level=next((level for level in load_levels() if level.song==name),None)
+        export_inputs(use_catalog_tempo(track,level),path,level.seconds if level else None)
+        print(path)
+        return
+    pg.mixer.pre_init(44100,-16,2,512)
+    pg.init()
+    try:
+        Game().run()
+    finally:
+        pg.quit()
 
-                    # Collision detection
-                    for tileRect in solidTiles:
-                        if playerRect.colliderect(tileRect):
-                            playerRect.y = oldy
-                            break
-        #Get temp board/ treadmill input
-            if songAnalysisIndex < len(localTempo):
-                currentTempo = localTempo[songAnalysisIndex]
-                virtualTempInput = normalizeTempo(currentTempo)
-                # TEMPORARY: perfect temperature response
-                dummyTempOutput = virtualTempInput
-                treadmillSpeed = (dummyTempOutput * maxTreadmillSpeed)
-                mapWidth = len(levelMap[0]) * tileSize
 
-                #seamless treadmill
-                cameraX += treadmillSpeed
-
-                if cameraX >= mapWidth:
-                    cameraX -= mapWidth
-                #cameraX += treadmillSpeed
-                # print(
-                #     "BPM:", currentTempo,
-                #     "Temp Reference:", virtualTempInput
-                # )
-        #Get player input
-        # Player input
-        if abs(leftY) > 8000:
-            normalizedY = leftY / 32767
-            oldY = playerRect.y
-            playerRect.y -= normalizedY * playerSpeed
-            #Collision detection for wall tiles
-            for tileRect in solidTiles:
-                if playerRect.colliderect(tileRect):
-                    playerRect.y = oldY
-                    break
-
-        cameraTop = screenHeight * 0.25
-        cameraBottom = screenHeight * 0.80
-        #cameraBottom = screenHeight
-        playerScreenY=playerRect.y-cameraY
-        #center camera around player
-        if playerScreenY < cameraTop:
-            cameraY = playerRect.y - cameraTop
-        elif playerScreenY + playerRect.height > cameraBottom:
-            cameraY = playerRect.bottom - cameraBottom
-        #Fix bottom camera view
-        minCameraY = 0
-        maxCameraY = mapHeight - screenHeight
-
-        if cameraY < minCameraY:
-            cameraY = minCameraY
-
-        if cameraY > maxCameraY:
-            cameraY = maxCameraY
-        #Draw update
-        playLevel(selectedCharacter,guantletLevel,playerImage,playerRect,levelMap,cameraY,cameraX)
-
-    #set up exit
-    for event in pygame.event.get():
-
-        if event.type == pygame.QUIT:
-            running = False
-
-        if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_ESCAPE:
-                running = False
-
-    #Draw the updated screen
-    pygame.display.flip()
-    #fix the frame rate to 60
-    clock.tick(60)
-pygame.quit()
+if __name__=='__main__':
+    main()

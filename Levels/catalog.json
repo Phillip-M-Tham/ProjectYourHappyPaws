@@ -1,0 +1,132 @@
+[
+  {
+    "number": 1,
+    "name": "Title",
+    "speed": 224,
+    "bpm": 80,
+    "song": "1-TITLE.wav",
+    "seconds": 120.0,
+    "song_sha256": "027fe859c559fe69ebae7d7e2e2e688aa3a57d8cb6801ccdc1b7428c94a337ae",
+    "map": "Courses/Level1.txt"
+  },
+  {
+    "number": 2,
+    "name": "Homestead",
+    "speed": 231,
+    "bpm": 120,
+    "song": "2-HOMESTEAD.wav",
+    "seconds": 132.0,
+    "song_sha256": "7ffca99228eb542d1550ac19f21098244e8dd53b7093d8fc62d6b73bb7babbc2",
+    "map": "Courses/Level2.txt"
+  },
+  {
+    "number": 3,
+    "name": "Bad Thing",
+    "speed": 238,
+    "bpm": 120,
+    "song": "3-BAD_THING.wav",
+    "seconds": 64.0,
+    "song_sha256": "bcc68a41598cd1164a68485c8fd3fcc268d504a35be0c14d3597595939de9dbd",
+    "map": "Courses/Level3.txt"
+  },
+  {
+    "number": 4,
+    "name": "Adventure",
+    "speed": 245,
+    "bpm": 120,
+    "song": "4-ADVENTURE.wav",
+    "seconds": 32.0,
+    "song_sha256": "cbc4085c81e1f1747210de70b55aa0e07e767fcb5227ecbebb83061368a007e2",
+    "map": "Courses/Level4.txt"
+  },
+  {
+    "number": 5,
+    "name": "Exploring I",
+    "speed": 252,
+    "bpm": 120,
+    "song": "5-EXPLORING.wav",
+    "seconds": 48.0,
+    "song_sha256": "717882410dc6b06c014529c2f29c5bd606e69d74ef55d1ab01b8ed57dd18e56b",
+    "map": "Courses/Level5.txt"
+  },
+  {
+    "number": 6,
+    "name": "On and Up",
+    "speed": 259,
+    "bpm": 120,
+    "song": "6-ON_AND_UP.wav",
+    "seconds": 48.0,
+    "song_sha256": "83dc1bae8a1dab7343463e8c7e462f08d3810d0d8a06cbcf964b71d02d3df869",
+    "map": "Courses/Level6.txt"
+  },
+  {
+    "number": 7,
+    "name": "Set Sail",
+    "speed": 266,
+    "bpm": 120,
+    "song": "7-SET_SAIL.wav",
+    "seconds": 32.0,
+    "song_sha256": "2fd781ee96f389340a4f4d3b2f3488ebf8d7660992d3e6eab1f6727c0351e004",
+    "map": "Courses/Level7.txt"
+  },
+  {
+    "number": 8,
+    "name": "A New Town",
+    "speed": 273,
+    "bpm": 120,
+    "song": "8-A_NEW_TOWN.wav",
+    "seconds": 48.0,
+    "song_sha256": "71c3e7d9255776cc66ff9de0e4e6cd51b03aba51fe9189957b39b248747249b0",
+    "map": "Courses/Level8.txt"
+  },
+  {
+    "number": 9,
+    "name": "Encounter",
+    "speed": 280,
+    "bpm": 120,
+    "song": "9-ENCOUNTER.wav",
+    "seconds": 48.0,
+    "song_sha256": "a6a51e6df74e28b4895b0fae1b5d8d3961d187d9f5b037d5b94d36444b907edc",
+    "map": "Courses/Level9.txt"
+  },
+  {
+    "number": 10,
+    "name": "Exploring II",
+    "speed": 287,
+    "bpm": 120,
+    "song": "10-EXPLORING.wav",
+    "seconds": 64.0,
+    "song_sha256": "7bc81aa84984d167dbc74b6825f7c4e8a54840991085168cff883af08215af13",
+    "map": "Courses/Level10.txt"
+  },
+  {
+    "number": 11,
+    "name": "Setback",
+    "speed": 294,
+    "bpm": 120,
+    "song": "11-SETBACK.wav",
+    "seconds": 32.0,
+    "song_sha256": "5bdde28636a6bea89979a05b472c6df54bee600fd947b4c2957328c4ae787f0e",
+    "map": "Courses/Level11.txt"
+  },
+  {
+    "number": 12,
+    "name": "Darkwood",
+    "speed": 301,
+    "bpm": 120,
+    "song": "12-DARKWOOD.wav",
+    "seconds": 32.0,
+    "song_sha256": "0d67fa53fea2bf6f4ec84da96df4e16f3e7b9552d6b7a911f1e0e7c003770ca0",
+    "map": "Courses/Level12.txt"
+  },
+  {
+    "number": 13,
+    "name": "Barren",
+    "speed": 308,
+    "bpm": 120,
+    "song": "13-BARREN.wav",
+    "seconds": 48.0,
+    "song_sha256": "7f0d759487cb298ac88cbc545fed381192245822189018bc441790ea69e0f9d4",
+    "map": "Courses/Level13.txt"
+  }
+]
