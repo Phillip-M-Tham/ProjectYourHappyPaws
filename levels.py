@@ -34,8 +34,8 @@ class Level:
                     yield tile, x, y
 
 
-def load_levels():
-    catalog = json.loads((ROOT / 'Levels' / 'catalog.json').read_text(encoding='utf-8'))
+def load_levels(catalog_name='catalog.json'):
+    catalog = json.loads((ROOT / 'Levels' / catalog_name).read_text(encoding='utf-8'))
     levels = []
     for item in catalog:
         number = item['number']

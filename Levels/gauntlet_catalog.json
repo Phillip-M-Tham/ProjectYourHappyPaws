@@ -1,0 +1,52 @@
+[
+    {
+        "number":1,
+        "name":"No Rest For The Wicked",
+        "speed":224,
+        "bpm":null,
+        "song":"Caged_Elephant_NoRestForTheWicked.wav",
+        "seconds":178.62389583333334,
+        "song_sha256":"bafce9f60dd8e5cffdd2ef1901455e225bb3171c6ff834ee52c12e6b4c9d4f62",
+        "map":"Courses/Level1.txt"
+    },
+    {
+        "number":2,
+        "name":"Make It Bun Dem",
+        "speed":231,
+        "bpm":null,
+        "song":"Skrillex_Make_It_Bun_Dem.wav",
+        "seconds":206.65945833333333,
+        "song_sha256":"2a1f33dd0e402fb3f9cb5fb886215010b0bbbe4cab64a46528745f2a3d706eaa",
+        "map":"Courses/Level2.txt"
+    },
+    {
+        "number":3,
+        "name":"Keelhauled",
+        "speed":238,
+        "bpm":null,
+        "song":"Alestorm_Keelhauled.wav",
+        "seconds":223.25395833333334,
+        "song_sha256":"61c86e62c34985c2e27699f29fa00c2cdf032dd8b6ce226cab4c7e412017d2e8",
+        "map":"Courses/Level3.txt"
+    },
+    {
+        "number":4,
+        "name":"For Whom the Bell Tolls",
+        "speed":245,
+        "bpm":null,
+        "song":"Metallica_Bells.wav",
+        "seconds":297.38795833333336,
+        "song_sha256":"9d869957b94a08020b3b6cf67451d54cf651605caa4f312983a3ce9b7efdd691",
+        "map":"Courses/Level4.txt"
+    },
+    {
+        "number":5,
+        "name":"Through the Fire and Flames",
+        "speed": 252,
+        "bpm": null,
+        "song":"DragonForce_ThroughTheFireAndFlames.wav",
+        "seconds":299.66066666666666,
+        "song_sha256":"d17563cbbf4d0470a100ff3a6bfe493df8db7669e910d08eb129d4bd8907d62c",
+        "map":"Courses/Level5.txt"
+    }
+]

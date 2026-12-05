@@ -44,7 +44,9 @@ class Game:
         pg.display.set_caption('Project Your Happy Paws | RAS 550 Final')
         self.smoke = smoke
         self.clock = pg.time.Clock()
+        #load levels default uses the packaged catalog, gauntlet mode runs a guantlet catalog
         self.levels = load_levels()
+        self.gauntlet_levels = load_levels('gauntlet_catalog.json')
         self.font_path = ROOT/'Fonts'/'PressStart2P-Regular.ttf'
         self.fonts = {}
         self.background = self.image('MainMenu/BackgroundPic.png', (WIDTH, HEIGHT))
@@ -182,7 +184,7 @@ class Game:
             return [('Resume',self.pause), ('Restart',self.start_level), ('Main Menu',self.leave_level)]
         if self.scene == 'crashed':
             return [('Retry',self.start_level), ('Main Menu',self.leave_level)]
-        if self.scene == 'complete' and self.mode=='gauntlet' and self.level_index+1 < len(self.levels):
+        if self.scene == 'complete' and self.mode=='gauntlet' and self.level_index+1 < len(self.gauntlet_levels):
             return [('Next Level',self.next_level), ('Replay',self.start_level), ('Main Menu',self.leave_level)]
         if self.scene == 'complete':
             return [('Replay',self.start_level), ('Main Menu',self.leave_level)]
@@ -224,7 +226,10 @@ class Game:
             pg.mixer.music.unpause() if resume else pg.mixer.music.pause()
 
     def start_level(self):
-        self.level = self.levels[self.level_index]
+        if self.mode=='gauntlet':
+            self.level= self.gauntlet_levels[self.level_index]
+        else:
+            self.level = self.levels[self.level_index]
         first_choice = last_christmas_path() if self.song_choice=='last_christmas' else None
         song_path = find_wave(first_choice or SONGS/self.level.song)
         try:
@@ -316,7 +321,16 @@ class Game:
             clock_source = 'monotone_hold'
         self.model_time = max(self.model_time,time)
         self.read_signals(self.model_time)
-        self.player_x = min(self.level.finish,self.player_x+self.scroll_speed*dt)
+        #self.player_x = min(self.level.finish,self.player_x+self.scroll_speed*dt)
+        #Loop the level for seamless treadmill based on song length
+        self.player_x += self.scroll_speed * dt
+        if self.mode == 'gauntlet' and self.player_x >= self.level.finish:
+            if self.model_time < (self.planned_seconds or self.track.duration):
+                self.player_x = self.play_x
+            else:
+                self.player_x = self.level.finish
+        else:
+            self.player_x = min(self.level.finish, self.player_x)
         self.player_y = clip(self.player_y+(manual*312+self.motor_drift)*dt, TILE+25, HEIGHT-TILE-25)
         p = pg.Rect(round(self.player_x)-36,round(self.player_y)-23,72,46)
         for tile,x,y in self.level.view(p.left,p.right,p.top,p.bottom):
@@ -328,10 +342,21 @@ class Game:
                 self.stop_music()
                 self.go('crashed')
                 break
-        if (self.scene=='play' and self.player_x>=self.level.finish
-                and self.model_time>=(self.planned_seconds or 0)):
-            self.stop_music()
-            self.go('complete')
+        # if (self.scene=='play' and self.player_x>=self.level.finish
+        #         and self.model_time>=(self.planned_seconds or 0)):
+        #     self.stop_music()
+        #     self.go('complete')
+        #make guantlet seamless
+        if self.scene == 'play':
+            if self.mode == 'gauntlet':
+                song_end = self.planned_seconds or self.track.duration
+                if self.model_time >= song_end:
+                    self.stop_music()
+                    self.go('complete')
+            elif (self.player_x >= self.level.finish
+                    and self.model_time >= (self.planned_seconds or 0)):
+                self.stop_music()
+                self.go('complete')
         if self.elapsed+1e-8>=self.next_log or self.scene!='play':
             self.capture(clock_source,manual)
             self.next_log += LOG_INTERVAL_S
@@ -448,8 +473,9 @@ class Game:
                   'character':'CHOOSE CHARACTER','paused':'PAUSED','crashed':'TRY AGAIN','complete':'LEVEL CLEAR'}
         self.text(header[self.scene],54 if self.scene=='main' else 38,WIDTH//2,103,center=True)
         if self.scene=='character':
-            self.screen.blit(self.cat,self.cat.get_rect(center=(WIDTH//2,236)))
-            self.text(self.levels[self.level_index].name,20,WIDTH//2,312,center=True)
+            self.screen.blit(self.cat,self.cat.get_rect(center=(WIDTH/2,236)))
+            level_set=self.gauntlet_levels if self.mode == 'gauntlet' else self.levels
+            self.text(level_set[self.level_index].name,20,WIDTH//2,312,center=True)
         elif self.scene in ('crashed','complete'):
             self.text(f'{len(self.collected)} treats   /   {self.elapsed:.1f} seconds',20,WIDTH//2,205,center=True)
         for i,(rect,label,_) in enumerate(self.menu_rects()):
