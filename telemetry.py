@@ -1,4 +1,4 @@
-"""Engineering outputs from one run. Values describe simulated signals."""
+"""Engineering outputs from one game run."""
 import csv
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
@@ -39,6 +39,7 @@ class Reading:
     motor_drift_px_s: float
     treats: int
     state: str
+    temp2_c: float | None = None
 
 
 def rms(values):
@@ -72,7 +73,8 @@ def save_run(folder, readings, metadata):
     csv_path,json_path = (folder/f'{name}.{suffix}' for suffix in ('csv','json'))
     pending_csv = csv_path.with_suffix('.csv.tmp')
     pending_json = json_path.with_suffix('.json.tmp')
-    headings = [field.name for field in fields(Reading)]
+    mixed = metadata.get('heater_source') == 'arduino_tclab'
+    headings = [field.name for field in fields(Reading) if mixed or field.name != 'temp2_c']
     try:
         with pending_csv.open('x',newline='',encoding='utf-8') as file:
             writer = csv.writer(file)
@@ -80,7 +82,7 @@ def save_run(folder, readings, metadata):
             for item in readings:
                 row = [getattr(item,h) for h in headings]
                 writer.writerow([f'{v:.6f}' if isinstance(v,float) else v for v in row])
-        report = {'schema_version':2,'recorded_utc':now.isoformat(),'simulated':True,
+        report = {'schema_version':3 if mixed else 2,'recorded_utc':now.isoformat(),'simulated':True,
                   **metadata,'summary':summary(readings)}
         pending_json.write_text(json.dumps(report,indent=2,allow_nan=False)+'\n',encoding='utf-8')
         pending_json.replace(json_path)
