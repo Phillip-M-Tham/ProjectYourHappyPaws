@@ -82,7 +82,15 @@ class Game:
         self.pause_button = pg.Rect(WIDTH-243, 14, 93, 32)
         self.live_button = pg.Rect(WIDTH-138, 14, 121, 32)
         #init motor
-        self.motor = Motor()
+        # Real motor is optional. Fall back to the digital twin if unavailable.
+        try:
+            self.motor = Motor()
+            self.hardware_motor = True
+            print("Real Uno motor connected.")
+        except Exception as err:
+            self.motor = None
+            self.hardware_motor = False
+            print(f"Uno motor unavailable; using digital twin: {err}")
 
     def image(self, path, size=None):
         surface = pg.image.load(str(ROOT/'Pics'/path)).convert_alpha()
@@ -296,8 +304,14 @@ class Game:
         self.sample = self.twin.update(self.signal_time,self.track)
         self.scroll_speed = scroll_speed(self.level.speed,self.sample.temp)
         # REAL MOTOR
-        self.motor_actual = self.motor.update(self.angle_ref)
-        self.motor_drift = -76*self.motor_actual
+        # Use the real motor when connected.
+        # Otherwise use the existing digital-twin motor response.       
+        if self.hardware_motor:
+            self.motor_actual = self.motor.update(self.angle_ref)
+        else:
+            self.motor_actual = clip(self.sample.angle / 24, -1, 1)
+
+        self.motor_drift = -76 * self.motor_actual
 
     def capture(self, clock_source, manual):
         distance = self.player_x-self.play_x
@@ -628,7 +642,7 @@ def main():
         game=Game()
         game.run()
     finally:
-        if game is not None:
+        if game is not None and game.motor is not None:
             game.motor.close()
         pg.quit()
 
