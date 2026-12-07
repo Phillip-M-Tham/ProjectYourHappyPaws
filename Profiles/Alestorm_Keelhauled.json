@@ -1,0 +1,8 @@
+{
+  "track_sha256": "61c86e62c34985c2e27699f29fa00c2cdf032dd8b6ce226cab4c7e412017d2e8",
+  "version": 2,
+  "sample_time_s": 0.02,
+  "duration_s": 223.25395833333334,
+  "tempo_input_source": "estimated",
+  "backend": "simulink"
+}
