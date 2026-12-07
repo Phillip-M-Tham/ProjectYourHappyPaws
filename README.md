@@ -22,6 +22,7 @@ python ProjectYourHappyPaws.py
 - **Tab**, **F1**, or the **Live Data** button opens the control panel. **L** writes a CSV signal trace and a JSON run summary to `Logs`.
 - **Options → Twin Auto** replays the matching Simulink profile. **Live Simulation** runs the reference models in Python at 20 ms. Both paths expose controller duty and plant response.
 - Integrated maps live in `Levels/Courses`. The supplied lossless `.wav.gz` assets are opened by the game with no extraction step. An uncompressed WAV with the same name can also be used.
+- The [TCLab setup guide](HARDWARE.md) covers live temperature readout and heater control through MATLAB. Both modes use the existing motor simulation.
 
 ### C. Reproducing Simulink profiles
 

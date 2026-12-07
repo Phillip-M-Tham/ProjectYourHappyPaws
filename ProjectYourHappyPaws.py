@@ -1,20 +1,22 @@
 """Run the RAS 550 Project Your Happy Paws game."""
+import argparse
 from collections import deque
 from dataclasses import replace
 from io import BytesIO
 from math import ceil
 import os
 from pathlib import Path
-import sys
+from time import monotonic
 import wave
 
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame as pg
 
 from audio import analyzeSong, find_wave, read_wave_bytes, wave_name
+from heater_hardware import HardwareHeater, TEMP_LIMIT_C
 from levels import HEIGHT, ROOT, TILE, WIDTH, load_levels
 from telemetry import Reading, rms, save_run
-from twins import DT, LiveTwin, ProfileTwin, clip, export_inputs, references, scroll_speed
+from twins import AMBIENT, DT, LiveTwin, ProfileTwin, clip, export_inputs, references, scroll_speed
 
 SONGS = ROOT / 'Levels' / 'Songs'
 WHITE = '#f5f1e9'
@@ -25,6 +27,8 @@ PURPLE = '#c9a8ff'
 GOLD = '#f6bf75'
 START_X = 180
 LOG_INTERVAL_S = .10
+WARMUP_MARGIN_C = 1.0
+WARMUP_TIMEOUT_S = 240.0
 
 
 def last_christmas_path():
@@ -39,10 +43,13 @@ def use_catalog_tempo(track,level):
 
 
 class Game:
-    def __init__(self, smoke=False):
+    def __init__(self, smoke=False, heater=None):
         self.screen = pg.display.set_mode((WIDTH, HEIGHT))
-        pg.display.set_caption('Project Your Happy Paws | RAS 550 Final')
+        caption = 'TCLab Hardware' if heater else 'RAS 550 Final'
+        pg.display.set_caption(f'Project Your Happy Paws | {caption}')
         self.smoke = smoke
+        self.heater = heater
+        self.temp_ref = 25.0
         self.clock = pg.time.Clock()
         self.levels = load_levels()
         self.font_path = ROOT/'Fonts'/'PressStart2P-Regular.ttf'
@@ -178,6 +185,8 @@ class Game:
             return [(f'Music volume  {int(self.volume*100)}%',self.change_volume),
                     ('Use '+('Level soundtrack' if self.song_choice!='demo' else 'Last Christmas'),self.songs_option),
                     ('Twin  '+('Auto' if self.prefer_profile else 'Live simulation'),self.change_model), ('Back',self.back)]
+        if self.scene == 'warmup':
+            return [('Start Now',self.begin_play), ('Cancel',self.leave_level)]
         if self.scene == 'paused':
             return [('Resume',self.pause), ('Restart',self.start_level), ('Main Menu',self.leave_level)]
         if self.scene == 'crashed':
@@ -197,7 +206,7 @@ class Game:
             self.pause()
         elif self.scene == 'paused':
             self.pause()
-        elif self.scene in ('crashed','complete'):
+        elif self.scene in ('warmup','crashed','complete'):
             self.leave_level()
         else:
             self.notice = ''
@@ -246,6 +255,34 @@ class Game:
                 self.twin = ProfileTwin(candidate,self.track,self.planned_seconds)
             except (OSError,ValueError,KeyError,TypeError) as err:
                 self.status = f'Profile skipped: {err}'
+        if self.heater and self.heater.armed:
+            _, song_target = references(*self.track.controller_input(0))
+            self.temp_ref = min(TEMP_LIMIT_C, song_target)
+            measured = self.heater.reading()
+            if measured is None or measured.temp_c < self.temp_ref - WARMUP_MARGIN_C:
+                self.stop_music()
+                self.notice = ''
+                self.warmup_started = monotonic()
+                self.go('warmup')
+                return
+        self.begin_play()
+
+    def update_heater(self):
+        self.heater.update(self.running and self.scene in ('warmup','play'), self.temp_ref)
+        if not self.running or self.scene != 'warmup':
+            return
+        measured = self.heater.reading()
+        if not self.heater.armed:
+            self.leave_level()
+        elif measured and not measured.fault and measured.temp_c >= self.temp_ref - WARMUP_MARGIN_C:
+            self.begin_play()
+        elif monotonic() - self.warmup_started >= WARMUP_TIMEOUT_S:
+            self.heater.armed = False
+            self.heater.update(False,self.temp_ref)
+            self.leave_level()
+            self.notice = 'Warmup timed out. Check heater power and restart Temperature Control.'
+
+    def begin_play(self):
         self.play_x,self.player_y = self.level.spawn
         self.player_x = self.play_x
         self.elapsed = self.model_time = 0.0
@@ -253,11 +290,13 @@ class Game:
         self.collected = set()
         self.history.clear()
         self.log.clear()
-        self.live_data = False
+        self.last_heater_sequence = None
+        self.live_data = self.heater is not None
         self.notice = ''
         if self.audio_ok:
             try:
                 self.stop_music()
+                song_path = self.track.path
                 if song_path.suffix == '.gz':
                     self.music_buffer = BytesIO(read_wave_bytes(song_path))
                     pg.mixer.music.load(self.music_buffer, 'wav')
@@ -286,10 +325,23 @@ class Game:
         self.tempo_evidence,self.tempo_fallback = self.track.diagnostics(self.song_time)
         self.angle_ref,self.temp_ref = references(self.pitch,self.control_bpm)
         self.sample = self.twin.update(self.signal_time,self.track)
-        self.scroll_speed = scroll_speed(self.level.speed,self.sample.temp)
+        temperature = self.sample.temp
+        if self.heater is not None:
+            self.temp_ref = min(TEMP_LIMIT_C, self.temp_ref)
+            measured = self.heater.reading()
+            temperature = measured.temp_c if measured else None
+            self.sample = replace(self.sample, temp=temperature,
+                                  heater_command=measured.duty_pct if measured else None,
+                                  heater_delayed=None)
+        self.scroll_speed = scroll_speed(self.level.speed, AMBIENT if temperature is None else temperature)
         self.motor_drift = -76*clip(self.sample.angle/24,-1,1)
 
     def capture(self, clock_source, manual):
+        measured = self.heater.reading() if self.heater is not None else None
+        if self.heater is not None:
+            if measured is None or measured.sequence == self.last_heater_sequence or self.sample.temp is None:
+                return
+            self.last_heater_sequence = measured.sequence
         distance = self.player_x-self.play_x
         point = Reading(
             self.elapsed,self.signal_time,self.song_time,int(self.song_loop),clock_source,
@@ -299,7 +351,7 @@ class Game:
             self.sample.motor_duty,self.temp_ref,self.sample.temp,self.temp_ref-self.sample.temp,
             self.sample.heater_command,self.sample.heater_delayed,self.scroll_speed,distance,
             100*distance/(self.level.finish-self.play_x),self.player_y,manual,self.motor_drift,
-            len(self.collected),self.scene)
+            len(self.collected),self.scene,measured.temp2_c if measured else None)
         self.history.append(point)
         self.log.append(point)
 
@@ -366,6 +418,9 @@ class Game:
                 'nominal_log_sample_s':LOG_INTERVAL_S,'model_sample_s':DT,
                 'artist_nominal_bpm':self.artist_bpm,
                 'tempo_input_source':'artist_nominal' if self.artist_bpm is not None else 'estimated'}
+        if self.heater is not None:
+            meta.update(simulated=False, motor_source='simulation', heater_source='arduino_tclab',
+                        nominal_log_sample_s=.5)
         try:
             path = save_run(ROOT/'Logs',self.log,meta)
             self.status = f'Saved CSV + JSON in Logs/{path.stem}'
@@ -445,19 +500,30 @@ class Game:
             shade.fill((20,12,24,90))
             self.screen.blit(shade,(0,0))
         header = {'main':'YOUR HAPPY PAWS','mode':'GAME MODE','options':'OPTIONS','levels':'LEVEL SELECT',
-                  'character':'CHOOSE CHARACTER','paused':'PAUSED','crashed':'TRY AGAIN','complete':'LEVEL CLEAR'}
+                  'character':'CHOOSE CHARACTER','warmup':'HEATER WARMUP',
+                  'paused':'PAUSED','crashed':'TRY AGAIN','complete':'LEVEL CLEAR'}
         self.text(header[self.scene],54 if self.scene=='main' else 38,WIDTH//2,103,center=True)
         if self.scene=='character':
             self.screen.blit(self.cat,self.cat.get_rect(center=(WIDTH//2,236)))
             self.text(self.levels[self.level_index].name,20,WIDTH//2,312,center=True)
         elif self.scene in ('crashed','complete'):
             self.text(f'{len(self.collected)} treats   /   {self.elapsed:.1f} seconds',20,WIDTH//2,205,center=True)
+        if self.scene=='warmup':
+            self.text(f'{self.level.name}   |   Setpoint {self.temp_ref:.1f} °C',26,WIDTH//2,200,center=True,pixel=False)
+            self.text(f'Level starts at {self.temp_ref-WARMUP_MARGIN_C:.1f} °C',22,WIDTH//2,235,center=True,pixel=False)
         for i,(rect,label,_) in enumerate(self.menu_rects()):
             active=i==self.selected
             pg.draw.rect(self.screen,'#4a2f60' if active else INK,rect)
             pg.draw.rect(self.screen,PURPLE if active else '#62516e',rect,3 if active else 1)
             self.text(label,20 if self.scene in ('options','levels') else 24,*rect.center,center=True)
         footer=self.notice or 'Arrows + Enter / Click / Xbox A + B'
+        if self.heater and not self.notice:
+            measured = self.heater.reading()
+            if measured:
+                footer = (f'T1 {measured.temp_c:.2f} °C   |   T2 {measured.temp2_c:.2f} °C   |   '
+                          f'Q1 {measured.duty_pct:.0f}%   |   {self.heater.status}')
+            else:
+                footer = self.heater.status
         pg.draw.rect(self.screen,INK,(0,665,WIDTH,55))
         self.text(footer,24,WIDTH//2,692,center=True,pixel=False)
 
@@ -506,8 +572,10 @@ class Game:
             self.text(f'{label:g}',14,plot.right+5,y-6,MUTED,pixel=False)
         if len(self.history)<2:
             return
-        rows=list(self.history)
-        start=rows[-1].elapsed_s-10
+        start=self.history[-1].elapsed_s-10
+        rows=[row for row in self.history if row.elapsed_s>=start]
+        if len(rows)<2:
+            return
         for index,color in zip(cols,(MUTED,PURPLE)):
             points=[(plot.x+round(clip((r.elapsed_s-start)/10,0,1)*(plot.width-1)),
                      plot.bottom-1-round(clip((getattr(r,index)-minimum)/(maximum-minimum),0,1)*(plot.height-1)))
@@ -530,7 +598,7 @@ class Game:
         pg.draw.rect(self.screen,PANEL,bounds,border_radius=8)
         pg.draw.rect(self.screen,'#635176',bounds,1,border_radius=8)
         self.text('LIVE DATA',16,x+17,94,PURPLE)
-        self.text(self.twin.label,18,x+236,96,MUTED,pixel=False)
+        self.text('MOTOR SIM  /  TCLAB' if self.heater else self.twin.label,18,x+236,96,MUTED,pixel=False)
         pitch=f'{self.pitch:.1f} Hz' if self.pitch else 'Unvoiced'
         self.panel_row((('SONG TIME',f'{self.song_time:.2f} s'),('PITCH',pitch),('EST. TEMPO',f'{self.bpm:.1f} BPM')),x,127)
         reference='author' if self.artist_bpm is not None else 'estimate'
@@ -547,19 +615,30 @@ class Game:
         duty=self.format_signal(self.sample.motor_duty,'+.1f','%')
         self.text(f'Angular velocity {velocity}   |   Signed duty {duty}',20,x+17,319,pixel=False)
 
-        self.text('Heater temperature [°C]',22,x+17,356,PURPLE,pixel=False)
-        self.panel_row((('TARGET',f'{self.temp_ref:.2f} °C'),('RESPONSE',f'{self.sample.temp:.2f} °C'),
-                        ('ERROR',f'{self.temp_ref-self.sample.temp:+.2f} °C')),x,380)
-        self.chart(pg.Rect(x+17,420,411,42),('temp_ref_c','temp_c'),22,46)
-        command=self.format_signal(self.sample.heater_command,'.1f','%')
-        delayed=self.format_signal(self.sample.heater_delayed,'.1f','%')
-        self.text(f'Duty command {command}   |   Delayed input {delayed}',20,x+17,470,pixel=False)
+        measured = self.heater.reading() if self.heater else None
+        temperature = (measured.temp_c if measured else None) if self.heater else self.sample.temp
+        error = self.temp_ref-temperature if temperature is not None else None
+        self.text('TCLab T1 [°C]  /  REALTIME' if self.heater else 'Heater temperature [°C]  /  SIM',
+                  22,x+17,356,PURPLE,pixel=False)
+        self.panel_row((('SETPOINT',f'{self.temp_ref:.2f} °C'),
+                        ('T1 MEASURED' if self.heater else 'SIM TEMP',self.format_signal(temperature,'.2f',' °C')),
+                        ('ERROR',self.format_signal(error,'+.2f',' °C'))),x,380)
+        self.chart(pg.Rect(x+17,420,411,42),('temp_ref_c','temp_c'),15 if self.heater else 22,46)
+        if self.heater:
+            t2 = self.format_signal(measured.temp2_c if measured else None,'.2f',' °C')
+            duty = self.format_signal(measured.duty_pct if measured else None,'.0f','%')
+            self.text(f'T2 {t2}   |   Q1 PWM {duty}   |   Q2 off',20,x+17,470,pixel=False)
+        else:
+            command=self.format_signal(self.sample.heater_command,'.1f','%')
+            delayed=self.format_signal(self.sample.heater_delayed,'.1f','%')
+            self.text(f'Duty command {command}   |   Delayed input {delayed}',20,x+17,470,pixel=False)
 
-        angle_error=rms([point.angle_error_deg for point in self.history]) or 0
-        temp_error=rms([point.temp_error_c for point in self.history]) or 0
-        self.text(f'Tracking RMS   {angle_error:.2f}° motor   /   {temp_error:.2f} °C heater',20,x+17,513,pixel=False)
+        angle_error=self.format_signal(rms([point.angle_error_deg for point in self.history]),'.2f','°')
+        temp_error=self.format_signal(rms([point.temp_error_c for point in self.history]),'.2f',' °C')
+        self.text(f'Tracking RMS   {angle_error} motor   /   {temp_error} heater',20,x+17,513,pixel=False)
         self.text(f'Scroll {self.scroll_speed:.1f} px/s   |   Run {self.elapsed:.2f} s   |   Loop {int(self.song_loop)+1}',20,x+17,546,GOLD,pixel=False)
-        self.text('Past 10 s   /   Dotted target   /   Solid model',18,x+17,585,MUTED,pixel=False)
+        footnote = self.heater.status if self.heater else 'Past 10 s   /   Dotted target   /   Solid model'
+        self.text(footnote,18,x+17,585,MUTED,pixel=False)
         self.text('L  Export CSV + JSON',18,x+17,616,PURPLE,pixel=False)
 
     @staticmethod
@@ -577,13 +656,23 @@ class Game:
         while self.running:
             dt=min(.04,self.clock.tick(60)/1000)
             self.events(pg.event.get())
+            if self.heater:
+                self.update_heater()
             self.tick(dt,self.update_controller())
             self.render()
 
 
 def main():
-    if len(sys.argv)>2 and sys.argv[1]=='--export-inputs':
-        track=analyzeSong(Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description='Project Your Happy Paws')
+    parser.add_argument('--export-inputs', type=Path)
+    parser.add_argument('--temperature-hardware', metavar='COM_PORT',
+                        help='Read temperature from an Arduino TCLab via MATLAB')
+    parser.add_argument('--enable-heat', action='store_true')
+    args = parser.parse_args()
+    if args.enable_heat and not args.temperature_hardware:
+        parser.error('--enable-heat requires --temperature-hardware')
+    if args.export_inputs:
+        track=analyzeSong(args.export_inputs)
         name=wave_name(track.path)
         path=ROOT/'Inputs'/f'{Path(name).stem}.csv'
         level=next((level for level in load_levels() if level.song==name),None)
@@ -592,10 +681,17 @@ def main():
         return
     pg.mixer.pre_init(44100,-16,2,512)
     pg.init()
+    heater = None
     try:
-        Game().run()
+        if args.temperature_hardware:
+            heater = HardwareHeater(ROOT, args.temperature_hardware, args.enable_heat)
+        Game(heater=heater).run()
     finally:
-        pg.quit()
+        try:
+            if heater:
+                heater.close(ROOT/'Logs')
+        finally:
+            pg.quit()
 
 
 if __name__=='__main__':
