@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import wave
+from UnoMotor import Motor
 
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame as pg
@@ -80,6 +81,8 @@ class Game:
         self.log = []
         self.pause_button = pg.Rect(WIDTH-243, 14, 93, 32)
         self.live_button = pg.Rect(WIDTH-138, 14, 121, 32)
+        #init motor
+        self.motor = Motor()
 
     def image(self, path, size=None):
         surface = pg.image.load(str(ROOT/'Pics'/path)).convert_alpha()
@@ -292,7 +295,9 @@ class Game:
         self.angle_ref,self.temp_ref = references(self.pitch,self.control_bpm)
         self.sample = self.twin.update(self.signal_time,self.track)
         self.scroll_speed = scroll_speed(self.level.speed,self.sample.temp)
-        self.motor_drift = -76*clip(self.sample.angle/24,-1,1)
+        # REAL MOTOR
+        self.motor_actual = self.motor.update(self.angle_ref)
+        self.motor_drift = -76*self.motor_actual
 
     def capture(self, clock_source, manual):
         distance = self.player_x-self.play_x
@@ -618,9 +623,13 @@ def main():
         return
     pg.mixer.pre_init(44100,-16,2,512)
     pg.init()
+    game=None
     try:
-        Game().run()
+        game=Game()
+        game.run()
     finally:
+        if game is not None:
+            game.motor.close()
         pg.quit()
 
 
