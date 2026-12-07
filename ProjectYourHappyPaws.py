@@ -350,7 +350,12 @@ class Game:
                                   heater_command=measured.duty_pct if measured else None,
                                   heater_delayed=None)
         self.scroll_speed = scroll_speed(self.level.speed, AMBIENT if temperature is None else temperature)
-        self.motor_drift = -76*clip(self.sample.angle/24,-1,1)
+        # Real motor when available, digital twin otherwise.
+        if self.hardware_motor:
+            self.motor_actual = self.motor.update(self.angle_ref)
+        else:
+            self.motor_actual = clip(self.sample.angle / 24, -1, 1)
+        self.motor_drift = -76 * self.motor_actual
 
     def capture(self, clock_source, manual):
         measured = self.heater.reading() if self.heater is not None else None
@@ -719,12 +724,16 @@ def main():
     pg.mixer.pre_init(44100,-16,2,512)
     pg.init()
     heater = None
+    game=None
     try:
         if args.temperature_hardware:
             heater = HardwareHeater(ROOT, args.temperature_hardware, args.enable_heat)
-        Game(heater=heater).run()
+        game=Game(heater=heater)
+        game.run()
     finally:
         try:
+            if game and game.motor:
+                game.motor.close()
             if heater:
                 heater.close(ROOT/'Logs')
         finally:
