@@ -28,8 +28,11 @@ PURPLE = '#c9a8ff'
 GOLD = '#f6bf75'
 START_X = 180
 LOG_INTERVAL_S = .10
+MOTOR_TRAVEL_PX = 180
+MOTOR_Y_RATE_PX_S = 300
 WARMUP_MARGIN_C = 1.0
 WARMUP_TIMEOUT_S = 240.0
+CUSTOM_PAGE_SIZE = 10
 
 
 def last_christmas_path():
@@ -44,7 +47,7 @@ def use_catalog_tempo(track,level):
 
 
 class Game:
-    def __init__(self, smoke=False, heater=None):
+    def __init__(self, smoke=False, heater=None, simulate_motor=False):
         self.screen = pg.display.set_mode((WIDTH, HEIGHT))
         caption = 'TCLab Hardware' if heater else 'RAS 550 Final'
         pg.display.set_caption(f'Project Your Happy Paws | {caption}')
@@ -88,16 +91,20 @@ class Game:
         self.log = []
         self.pause_button = pg.Rect(WIDTH-243, 14, 93, 32)
         self.live_button = pg.Rect(WIDTH-138, 14, 121, 32)
-        #init motor
-        # Real motor is optional. Fall back to the digital twin if unavailable.
-        try:
-            self.motor = Motor()
-            self.hardware_motor = True
-            print("Real Uno motor connected.")
-        except Exception as err:
-            self.motor = None
-            self.hardware_motor = False
-            print(f"Uno motor unavailable; using digital twin: {err}")
+        self.encoder_origin = None
+        self.encoder_has_moved = False
+        self.motor_feedback = False
+        self.motor = None
+        self.hardware_motor = False
+        if simulate_motor:
+            print('Motor simulation selected.')
+        else:
+            try:
+                self.motor = Motor()
+                self.hardware_motor = True
+                print('Real Uno motor connected.')
+            except Exception as err:
+                print(f'Uno motor unavailable; using digital twin: {err}')
 
     def image(self, path, size=None):
         surface = pg.image.load(str(ROOT/'Pics'/path)).convert_alpha()
@@ -145,8 +152,14 @@ class Game:
             self.fonts[key] = pg.font.Font(str(self.font_path) if pixel else None, size)
         return self.fonts[key]
 
-    def text(self, value, size, x, y, color=WHITE, center=False, pixel=True):
-        surface = self.font(size,pixel).render(str(value), True, color)
+    def text(self, value, size, x, y, color=WHITE, center=False, pixel=True, max_width=None):
+        font = self.font(size,pixel)
+        value = str(value)
+        if max_width is not None and font.size(value)[0] > max_width:
+            while value and font.size(value+'...')[0] > max_width:
+                value = value[:-1]
+            value += '...'
+        surface = font.render(value, True, color)
         rect = surface.get_rect(center=(x,y) if center else (0,0))
         if not center:
             rect.topleft = x,y
@@ -159,6 +172,33 @@ class Game:
     def level_select(self):
         self.mode = 'single'
         self.go('levels')
+
+    def custom_select(self):
+        self.mode = 'custom'
+        folder = SONGS/'Custom'
+        course = next((level for level in self.levels if level.number == 4), self.levels[0])
+        paths = sorted((path for path in folder.glob('*')
+                        if path.suffix.lower() == '.wav' and path.is_file()),
+                       key=lambda path: path.name.casefold())
+        self.custom_levels = [
+            replace(course, number=index, name=path.stem, bpm=None, seconds=None,
+                    song=path.relative_to(SONGS).as_posix(), song_sha256=None)
+            for index,path in enumerate(paths,1)
+        ]
+        self.custom_page = 0
+        self.notice = '' if paths else 'Add WAV files to Levels/Songs/Custom'
+        self.go('custom')
+
+    def custom_page_move(self, direction):
+        self.custom_page += direction
+        self.go('custom')
+
+    def selected_level(self):
+        if self.mode == 'gauntlet':
+            return self.gauntlet_levels[self.level_index]
+        if self.mode == 'custom':
+            return self.custom_levels[self.level_index]
+        return self.levels[self.level_index]
 
     def choose_character(self, index=None):
         if index is None:
@@ -189,11 +229,22 @@ class Game:
         if self.scene == 'main':
             return [('Start Game', lambda:self.go('mode')), ('Options',lambda:self.go('options')), ('Quit',self.quit)]
         if self.scene == 'mode':
-            return [('Gauntlet',self.choose_character), ('Level Select',self.level_select), ('Back',self.back)]
+            return [('Gauntlet',self.choose_character), ('Level Select',self.level_select),
+                    ('Custom Songs',self.custom_select), ('Back',self.back)]
         if self.scene == 'character':
             return [('Elsa',self.start_level), ('Back',self.back)]
         if self.scene == 'levels':
             return [(f'{l.number:02d} {l.name}',lambda i=i:self.choose_character(i)) for i,l in enumerate(self.levels)] + [('Back',self.back)]
+        if self.scene == 'custom':
+            start = self.custom_page * CUSTOM_PAGE_SIZE
+            end = start + CUSTOM_PAGE_SIZE
+            entries = [(level.name,lambda i=i:self.choose_character(i))
+                       for i,level in enumerate(self.custom_levels[start:end],start)]
+            if start:
+                entries.append(('Previous Page',lambda:self.custom_page_move(-1)))
+            if end < len(self.custom_levels):
+                entries.append(('Next Page',lambda:self.custom_page_move(1)))
+            return entries + [('Back',self.back)]
         if self.scene == 'options':
             return [(f'Music volume  {int(self.volume*100)}%',self.change_volume),
                     ('Use '+('Level soundtrack' if self.song_choice!='demo' else 'Last Christmas'),self.songs_option),
@@ -223,7 +274,10 @@ class Game:
             self.leave_level()
         else:
             self.notice = ''
-            self.go({'levels':'mode','character':'levels' if self.mode=='single' else 'mode'}.get(self.scene,'main'))
+            if self.scene == 'character':
+                self.go({'single':'levels','custom':'custom','gauntlet':'mode'}[self.mode])
+            else:
+                self.go('mode' if self.scene in ('levels','custom') else 'main')
 
     def quit(self):
         self.running = False
@@ -246,11 +300,8 @@ class Game:
             pg.mixer.music.unpause() if resume else pg.mixer.music.pause()
 
     def start_level(self):
-        if self.mode=='gauntlet':
-            self.level= self.gauntlet_levels[self.level_index]
-        else:
-            self.level = self.levels[self.level_index]
-        first_choice = last_christmas_path() if self.song_choice=='last_christmas' else None
+        self.level = self.selected_level()
+        first_choice = last_christmas_path() if self.mode!='custom' and self.song_choice=='last_christmas' else None
         song_path = find_wave(first_choice or SONGS/self.level.song)
         try:
             key = song_path, song_path.stat().st_mtime_ns
@@ -259,12 +310,12 @@ class Game:
                 self.tracks[key] = analyzeSong(song_path,name)
             self.track = use_catalog_tempo(self.tracks[key],None if first_choice else self.level)
         except (OSError,EOFError,ValueError,wave.Error) as err:
-            self.notice = str(err)
+            self.notice = str(err) or f'{song_path.name} is not a complete PCM WAV.'
             return
         self.twin = LiveTwin()
         self.status = ''
         self.artist_bpm = self.track.nominal_bpm
-        self.planned_seconds = self.level.seconds
+        self.planned_seconds = self.track.duration if self.mode == 'custom' else self.level.seconds
         candidate = ROOT/'Profiles'/f'{Path(wave_name(song_path)).stem}.csv'
         if self.prefer_profile and candidate.exists():
             try:
@@ -301,6 +352,8 @@ class Game:
     def begin_play(self):
         self.play_x,self.player_y = self.level.spawn
         self.player_x = self.play_x
+        self.manual_y = self.player_y
+        self.motor_y_offset = self.motor_drift = 0.0
         self.elapsed = self.model_time = 0.0
         self.next_log = LOG_INTERVAL_S
         self.collected = set()
@@ -350,12 +403,16 @@ class Game:
                                   heater_command=measured.duty_pct if measured else None,
                                   heater_delayed=None)
         self.scroll_speed = scroll_speed(self.level.speed, AMBIENT if temperature is None else temperature)
-        # Real motor when available, digital twin otherwise.
         if self.hardware_motor:
             self.motor_actual = self.motor.update(self.angle_ref)
+            if self.motor_actual is not None:
+                if self.encoder_origin is None:
+                    self.encoder_origin = self.motor.encoder
+                elif abs(self.motor.encoder - self.encoder_origin) >= 2:
+                    self.encoder_has_moved = True
+            self.motor_feedback = self.encoder_has_moved and self.motor_actual is not None
         else:
-            self.motor_actual = clip(self.sample.angle / 24, -1, 1)
-        self.motor_drift = -76 * self.motor_actual
+            self.motor_drift = -76 * clip(self.sample.angle / 24, -1, 1)
 
     def capture(self, clock_source, manual):
         measured = self.heater.reading() if self.heater is not None else None
@@ -363,6 +420,11 @@ class Game:
             if measured is None or measured.sequence == self.last_heater_sequence or self.sample.temp is None:
                 return
             self.last_heater_sequence = measured.sequence
+        encoder = motor_y_source = None
+        if self.hardware_motor:
+            if self.motor_actual is not None:
+                encoder = self.motor.encoder
+            motor_y_source = 'encoder' if self.motor_feedback else 'simulation'
         distance = self.player_x-self.play_x
         point = Reading(
             self.elapsed,self.signal_time,self.song_time,int(self.song_loop),clock_source,
@@ -372,7 +434,8 @@ class Game:
             self.sample.motor_duty,self.temp_ref,self.sample.temp,self.temp_ref-self.sample.temp,
             self.sample.heater_command,self.sample.heater_delayed,self.scroll_speed,distance,
             100*distance/(self.level.finish-self.play_x),self.player_y,manual,self.motor_drift,
-            len(self.collected),self.scene,measured.temp2_c if measured else None)
+            len(self.collected),self.scene,measured.temp2_c if measured else None,
+            motor_encoder_counts=encoder, motor_y_source=motor_y_source)
         self.history.append(point)
         self.log.append(point)
 
@@ -380,26 +443,39 @@ class Game:
         if self.scene != 'play':
             return
         self.elapsed += dt
+        song_timed = self.mode in ('gauntlet','custom')
+        song_end = self.planned_seconds or self.track.duration
+        use_custom_playback = self.mode == 'custom' and self.audio_ok and not self.smoke
+        audio_finished = use_custom_playback and not pg.mixer.music.get_busy()
         mixer_ms = pg.mixer.music.get_pos() if self.audio_ok and not self.smoke else -1
         # Reject clock discontinuities while SDL is starting or resuming.
         use_audio_clock = mixer_ms>=0 and abs(mixer_ms/1000-self.elapsed)<.25
         time = mixer_ms/1000 if use_audio_clock else self.elapsed
         clock_source = 'audio_transport' if use_audio_clock else 'game_clock'
+        if audio_finished:
+            time = song_end
+            clock_source = 'audio_end'
         if time<self.model_time:
             clock_source = 'monotone_hold'
         self.model_time = max(self.model_time,time)
         self.read_signals(self.model_time)
-        #self.player_x = min(self.level.finish,self.player_x+self.scroll_speed*dt)
-        #Loop the level for seamless treadmill based on song length
-        self.player_x += self.scroll_speed * dt
-        if self.mode == 'gauntlet' and self.player_x >= self.level.finish:
-            if self.model_time < (self.planned_seconds or self.track.duration):
-                self.player_x = self.play_x
-            else:
-                self.player_x = self.level.finish
+        song_finished = audio_finished if use_custom_playback else self.model_time >= song_end
+        self.player_x = min(self.level.finish, self.player_x + self.scroll_speed*dt)
+        reached_finish = self.player_x >= self.level.finish
+        if song_timed and reached_finish and not song_finished:
+            self.player_x = self.play_x
+        top, bottom = TILE+25, HEIGHT-TILE-25
+        if self.hardware_motor:
+            previous_offset = self.motor_y_offset
+            offset_angle = self.motor_actual if self.motor_feedback else clip(self.sample.angle / 24, -1, 1)
+            offset_step = MOTOR_Y_RATE_PX_S * dt
+            self.motor_y_offset += clip(-MOTOR_TRAVEL_PX*offset_angle - previous_offset, -offset_step, offset_step)
+            if manual:
+                self.manual_y = clip(self.player_y + manual*312*dt, top, bottom) - previous_offset
+            self.motor_drift = (self.motor_y_offset - previous_offset) / dt if dt else 0.0
+            self.player_y = clip(self.manual_y + self.motor_y_offset, top, bottom)
         else:
-            self.player_x = min(self.level.finish, self.player_x)
-        self.player_y = clip(self.player_y+(manual*312+self.motor_drift)*dt, TILE+25, HEIGHT-TILE-25)
+            self.player_y = clip(self.player_y+(manual*312+self.motor_drift)*dt, top, bottom)
         p = pg.Rect(round(self.player_x)-36,round(self.player_y)-23,72,46)
         for tile,x,y in self.level.view(p.left,p.right,p.top,p.bottom):
             box = pg.Rect(x*TILE,y*TILE,TILE,TILE)
@@ -410,31 +486,20 @@ class Game:
                 self.stop_music()
                 self.go('crashed')
                 break
-        # if (self.scene=='play' and self.player_x>=self.level.finish
-        #         and self.model_time>=(self.planned_seconds or 0)):
-        #     self.stop_music()
-        #     self.go('complete')
-        #make guantlet seamless
-        if self.scene == 'play':
-            if self.mode == 'gauntlet':
-                song_end = self.planned_seconds or self.track.duration
-                if self.model_time >= song_end:
-                    self.stop_music()
-                    self.go('complete')
-            elif (self.player_x >= self.level.finish
-                    and self.model_time >= (self.planned_seconds or 0)):
-                self.stop_music()
-                self.go('complete')
+        finished = song_finished if song_timed else reached_finish
+        if self.scene == 'play' and finished:
+            self.stop_music()
+            self.go('complete')
         if self.elapsed+1e-8>=self.next_log or self.scene!='play':
             self.capture(clock_source,manual)
             self.next_log += LOG_INTERVAL_S
 
     def menu_rects(self):
         items = self.entries()
-        if self.scene == 'levels':
+        if self.scene in ('levels','custom'):
             return [(pg.Rect(174+(i%2)*471,205+(i//2)*61,450,50),label,action)
                     for i,(label,action) in enumerate(items)]
-        ys = {'main':(360,450,540),'mode':(330,405,480),'character':(390,465)}
+        ys = {'main':(360,450,540),'mode':(330,405,480,555),'character':(390,465)}
         centers = ys.get(self.scene,tuple(310+66*i for i in range(len(items))))
         return [(pg.Rect(WIDTH//2-250,y-28,500,56),label,action) for y,(label,action) in zip(centers,items)]
 
@@ -459,9 +524,12 @@ class Game:
                 'nominal_log_sample_s':LOG_INTERVAL_S,'model_sample_s':DT,
                 'artist_nominal_bpm':self.artist_bpm,
                 'tempo_input_source':'artist_nominal' if self.artist_bpm is not None else 'estimated'}
+        if self.motor_feedback:
+            meta.update(simulated=False, motor_source='arduino_uno')
         if self.heater is not None:
-            meta.update(simulated=False, motor_source='simulation', heater_source='arduino_tclab',
+            meta.update(simulated=False, heater_source='arduino_tclab',
                         nominal_log_sample_s=.5)
+            meta.setdefault('motor_source', 'simulation')
         try:
             path = save_run(ROOT/'Logs',self.log,meta)
             self.status = f'Saved CSV + JSON in Logs/{path.stem}'
@@ -491,7 +559,7 @@ class Game:
                     self.activate()
                 elif e.key in (pg.K_UP,pg.K_w,pg.K_DOWN,pg.K_s):
                     row = -1 if e.key in (pg.K_UP,pg.K_w) else 1
-                    self.navigate(row*(2 if self.scene=='levels' else 1))
+                    self.navigate(row*(2 if self.scene in ('levels','custom') else 1))
                 elif e.key in (pg.K_LEFT,pg.K_RIGHT):
                     self.navigate(-1 if e.key==pg.K_LEFT else 1)
             elif e.type in (pg.MOUSEMOTION,pg.MOUSEBUTTONDOWN):
@@ -510,7 +578,7 @@ class Game:
             elif e.type==pg.JOYHATMOTION and self.scene!='play':
                 x,y = e.value
                 if x or y:
-                    self.navigate(x or -y*(2 if self.scene=='levels' else 1))
+                    self.navigate(x or -y*(2 if self.scene in ('levels','custom') else 1))
             elif e.type==pg.JOYBUTTONDOWN:
                 if e.button==0:
                     self.activate()
@@ -523,7 +591,7 @@ class Game:
         y = self.controller.get_axis(1) if self.controller and self.controller.get_numaxes()>1 else 0
         zone = -1 if y<-.38 else 1 if y>.38 else 0
         if zone and not self.axis_previous:
-            self.navigate(zone*(2 if self.scene=='levels' else 1))
+            self.navigate(zone*(2 if self.scene in ('levels','custom') else 1))
         self.axis_previous = zone
         keys = pg.key.get_pressed()
         manual = int(keys[pg.K_DOWN] or keys[pg.K_s])-int(keys[pg.K_UP] or keys[pg.K_w])
@@ -541,23 +609,25 @@ class Game:
             shade.fill((20,12,24,90))
             self.screen.blit(shade,(0,0))
         header = {'main':'YOUR HAPPY PAWS','mode':'GAME MODE','options':'OPTIONS','levels':'LEVEL SELECT',
+                  'custom':'CUSTOM SONGS',
                   'character':'CHOOSE CHARACTER','warmup':'HEATER WARMUP',
                   'paused':'PAUSED','crashed':'TRY AGAIN','complete':'LEVEL CLEAR'}
         self.text(header[self.scene],54 if self.scene=='main' else 38,WIDTH//2,103,center=True)
         if self.scene=='character':
             self.screen.blit(self.cat,self.cat.get_rect(center=(WIDTH/2,236)))
-            level_set=self.gauntlet_levels if self.mode == 'gauntlet' else self.levels
-            self.text(level_set[self.level_index].name,20,WIDTH//2,312,center=True)
+            self.text(self.selected_level().name,20,WIDTH//2,312,center=True,pixel=self.mode!='custom',max_width=WIDTH-80)
         elif self.scene in ('crashed','complete'):
             self.text(f'{len(self.collected)} treats   /   {self.elapsed:.1f} seconds',20,WIDTH//2,205,center=True)
         if self.scene=='warmup':
-            self.text(f'{self.level.name}   |   Setpoint {self.temp_ref:.1f} °C',26,WIDTH//2,200,center=True,pixel=False)
+            self.text(f'{self.level.name}   |   Setpoint {self.temp_ref:.1f} °C',26,WIDTH//2,200,
+                      center=True,pixel=False,max_width=WIDTH-80)
             self.text(f'Level starts at {self.temp_ref-WARMUP_MARGIN_C:.1f} °C',22,WIDTH//2,235,center=True,pixel=False)
         for i,(rect,label,_) in enumerate(self.menu_rects()):
             active=i==self.selected
             pg.draw.rect(self.screen,'#4a2f60' if active else INK,rect)
             pg.draw.rect(self.screen,PURPLE if active else '#62516e',rect,3 if active else 1)
-            self.text(label,20 if self.scene in ('options','levels') else 24,*rect.center,center=True)
+            self.text(label,20 if self.scene in ('options','levels','custom') else 24,
+                      *rect.center,center=True,pixel=self.scene!='custom',max_width=rect.width-30)
         footer=self.notice or 'Arrows + Enter / Click / Xbox A + B'
         if self.heater and not self.notice:
             measured = self.heater.reading()
@@ -580,13 +650,15 @@ class Game:
             if tile=='X' and y+1<len(self.level.tiles) and self.level.tiles[y+1][x] in '0*SF':
                 image = self.hazard_down
             self.screen.blit(image,(round(x*TILE-view),y*TILE))
-        goal=round(self.level.finish-view)
-        if -24<=goal<=WIDTH:
-            for y in range(TILE,HEIGHT-TILE,TILE):
-                self.screen.blit(self.finish_tile,(goal,y))
+        if self.mode != 'custom' or self.scene == 'complete':
+            goal = START_X if self.mode == 'custom' else round(self.level.finish-view)
+            if -24<=goal<=WIDTH:
+                for y in range(TILE,HEIGHT-TILE,TILE):
+                    self.screen.blit(self.finish_tile,(goal,y))
         self.screen.blit(self.cat,self.cat.get_rect(center=(START_X,round(self.player_y))))
         pg.draw.rect(self.screen,INK,(0,0,WIDTH,67))
-        self.text(f'{self.level.number:02d}  {self.level.name.upper()}',16,17,16)
+        self.text(f'{self.level.number:02d}  {self.level.name.upper()}',16,17,16,
+                  pixel=self.mode!='custom',max_width=self.pause_button.left-35)
         self.text(f'TREATS {len(self.collected):02d}',13,18,42,GOLD)
         ratio=clip((self.player_x-self.play_x)/(self.level.finish-self.play_x),0,1)
         pg.draw.rect(self.screen,'#42354f',(236,47,270,6))
@@ -595,7 +667,7 @@ class Game:
         self.overlay_button(self.live_button,'Live Data',self.live_data)
         self.screen.blit(self.footer,(0,HEIGHT-34))
         self.text('UP DOWN / W S',13,17,HEIGHT-27)
-        self.text(self.status or self.track.name,20,260,HEIGHT-26,color=MUTED,pixel=False)
+        self.text(self.status or self.track.name,20,260,HEIGHT-26,color=MUTED,pixel=False,max_width=WIDTH-280)
         if self.live_data:
             self.panel()
 
@@ -640,7 +712,11 @@ class Game:
         pg.draw.rect(self.screen,PANEL,bounds,border_radius=8)
         pg.draw.rect(self.screen,'#635176',bounds,1,border_radius=8)
         self.text('LIVE DATA',16,x+17,94,PURPLE)
-        self.text('MOTOR SIM  /  TCLAB' if self.heater else self.twin.label,18,x+236,96,MUTED,pixel=False)
+        if self.motor_feedback:
+            label = 'MOTOR ENCODER  /  TCLAB' if self.heater else 'MOTOR ENCODER'
+        else:
+            label = 'MOTOR SIM  /  TCLAB' if self.heater else self.twin.label
+        self.text(label,18,x+236,96,MUTED,pixel=False)
         pitch=f'{self.pitch:.1f} Hz' if self.pitch else 'Unvoiced'
         self.panel_row((('SONG TIME',f'{self.song_time:.2f} s'),('PITCH',pitch),('EST. TEMPO',f'{self.bpm:.1f} BPM')),x,127)
         reference='author' if self.artist_bpm is not None else 'estimate'
@@ -649,13 +725,19 @@ class Game:
             evidence+=f'   |   Fallback {100*self.tempo_fallback:.0f}%'
         self.text(evidence,17,x+17,172,MUTED,pixel=False)
 
-        self.text('Motor angle [deg]',22,x+17,205,PURPLE,pixel=False)
+        self.text('Motor model angle [deg]' if self.hardware_motor else 'Motor angle [deg]',
+                  22,x+17,205,PURPLE,pixel=False)
         self.panel_row((('TARGET',f'{self.angle_ref:+.2f}°'),('RESPONSE',f'{self.sample.angle:+.2f}°'),
                         ('ERROR',f'{self.angle_ref-self.sample.angle:+.2f}°')),x,229)
         self.chart(pg.Rect(x+17,269,411,42),('angle_ref_deg','angle_deg'),-28,28)
-        velocity=self.format_signal(self.sample.angular_velocity,'+.1f','°/s')
-        duty=self.format_signal(self.sample.motor_duty,'+.1f','%')
-        self.text(f'Angular velocity {velocity}   |   Signed duty {duty}',20,x+17,319,pixel=False)
+        if self.hardware_motor:
+            encoder = self.motor.encoder if self.motor_actual is not None else None
+            counts = self.format_signal(encoder,'+.0f',' counts')
+            self.text(f'Encoder {counts}   |   Y offset {self.motor_y_offset:+.1f} px',20,x+17,319,pixel=False)
+        else:
+            velocity=self.format_signal(self.sample.angular_velocity,'+.1f','°/s')
+            duty=self.format_signal(self.sample.motor_duty,'+.1f','%')
+            self.text(f'Angular velocity {velocity}   |   Signed duty {duty}',20,x+17,319,pixel=False)
 
         measured = self.heater.reading() if self.heater else None
         temperature = (measured.temp_c if measured else None) if self.heater else self.sample.temp
@@ -710,6 +792,8 @@ def main():
     parser.add_argument('--temperature-hardware', metavar='COM_PORT',
                         help='Read temperature from an Arduino TCLab via MATLAB')
     parser.add_argument('--enable-heat', action='store_true')
+    parser.add_argument('--simulate-motor', action='store_true',
+                        help='Use the motor model without opening the motor Uno')
     args = parser.parse_args()
     if args.enable_heat and not args.temperature_hardware:
         parser.error('--enable-heat requires --temperature-hardware')
@@ -728,7 +812,7 @@ def main():
     try:
         if args.temperature_hardware:
             heater = HardwareHeater(ROOT, args.temperature_hardware, args.enable_heat)
-        game=Game(heater=heater)
+        game=Game(heater=heater, simulate_motor=args.simulate_motor)
         game.run()
     finally:
         try:

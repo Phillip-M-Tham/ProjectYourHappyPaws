@@ -1,5 +1,6 @@
 """Real Arduino motor interface for Your Happy Paws."""
 
+from math import isfinite
 import struct
 import time
 
@@ -22,7 +23,8 @@ class Motor:
         self.serial.reset_input_buffer()
 
         self.buffer = bytearray()
-        self.encoder = 0.0
+        self.encoder = None
+        self.encoder_received = 0.0
 
     def send_reference(self, angle_ref):
         """Send game motor reference to the real board."""
@@ -62,14 +64,19 @@ class Motor:
             if len(self.buffer) < 6:
                 break
 
-            self.encoder = struct.unpack(
+            value, = struct.unpack(
                 "<f",
                 bytes(self.buffer[2:6])
-            )[0]
+            )
+            if isfinite(value):
+                self.encoder = value
+                self.encoder_received = time.monotonic()
 
             del self.buffer[:6]
 
-        return self.encoder
+        if time.monotonic() - self.encoder_received <= 0.5:
+            return self.encoder
+        return None
 
     def update(self, angle_ref):
         """Send desired angle and return actual normalized position."""
@@ -77,6 +84,8 @@ class Motor:
         self.send_reference(angle_ref)
 
         encoder = self.read_encoder()
+        if encoder is None:
+            return None
 
         return max(
             -1.0,

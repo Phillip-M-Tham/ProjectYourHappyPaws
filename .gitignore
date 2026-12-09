@@ -8,6 +8,7 @@ venv/
 *.drawio
 *.xcf
 *.wav
+/Levels/Songs/Custom/
 .runtime/
 Inputs/
 Logs/

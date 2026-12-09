@@ -40,6 +40,8 @@ class Reading:
     treats: int
     state: str
     temp2_c: float | None = None
+    motor_encoder_counts: float | None = None
+    motor_y_source: str | None = None
 
 
 def rms(values):
@@ -49,7 +51,7 @@ def rms(values):
 def summary(readings):
     motor_commands = [abs(r.motor_duty_pct) for r in readings if r.motor_duty_pct is not None]
     heater_commands = [r.heater_command_pct for r in readings if r.heater_command_pct is not None]
-    return {
+    report = {
         'samples':len(readings),
         'angle_tracking_rmse_deg':rms([r.angle_error_deg for r in readings]),
         'temp_tracking_rmse_c':rms([r.temp_error_c for r in readings]),
@@ -64,6 +66,14 @@ def summary(readings):
         'finish_progress_pct':readings[-1].progress_pct,
         'treats':readings[-1].treats,
     }
+    if any(r.motor_y_source is not None for r in readings):
+        counts = [r.motor_encoder_counts for r in readings if r.motor_encoder_counts is not None]
+        report.update(
+            min_motor_encoder_counts=min(counts, default=None),
+            max_motor_encoder_counts=max(counts, default=None),
+            motor_encoder_y_samples=sum(r.motor_y_source == 'encoder' for r in readings),
+        )
+    return report
 
 
 def save_run(folder, readings, metadata):
@@ -74,7 +84,9 @@ def save_run(folder, readings, metadata):
     pending_csv = csv_path.with_suffix('.csv.tmp')
     pending_json = json_path.with_suffix('.json.tmp')
     mixed = metadata.get('heater_source') == 'arduino_tclab'
-    headings = [field.name for field in fields(Reading) if mixed or field.name != 'temp2_c']
+    motor_trace = any(r.motor_y_source is not None for r in readings)
+    optional = {'temp2_c': mixed, 'motor_encoder_counts': motor_trace, 'motor_y_source': motor_trace}
+    headings = [field.name for field in fields(Reading) if optional.get(field.name, True)]
     try:
         with pending_csv.open('x',newline='',encoding='utf-8') as file:
             writer = csv.writer(file)
@@ -82,7 +94,8 @@ def save_run(folder, readings, metadata):
             for item in readings:
                 row = [getattr(item,h) for h in headings]
                 writer.writerow([f'{v:.6f}' if isinstance(v,float) else v for v in row])
-        report = {'schema_version':3 if mixed else 2,'recorded_utc':now.isoformat(),'simulated':True,
+        version = 4 if motor_trace else (3 if mixed else 2)
+        report = {'schema_version':version,'recorded_utc':now.isoformat(),'simulated':True,
                   **metadata,'summary':summary(readings)}
         pending_json.write_text(json.dumps(report,indent=2,allow_nan=False)+'\n',encoding='utf-8')
         pending_json.replace(json_path)
