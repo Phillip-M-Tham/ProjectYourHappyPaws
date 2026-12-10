@@ -5,8 +5,8 @@
     2. Level Manager → Selects a level, character, and associated WAV from the 13-course catalog.
     3. Level Processing → Converts the level file into the tile map, player spawn location, and collision boundaries. 
     4. Song Analysis → The WAV analyzer estimates pitch and BPM. The supplied tracks use the artist's nominal BPM for the heater command and retain the audio estimate for diagnostics.
-    5. Pitch → Motor Path → Pitch drives the model's angle target. Simulated motor angle contributes to player Y movement alongside manual input.
-    6. Tempo → Temperature Path → BPM drives the heater target. Simulated temperature sets the treadmill speed. The heater plant was fitted from the Lab 7 `act700.mat` data.
+    5. Pitch → Motor Path → Pitch drives the motor angle target. In hardware mode, encoder position contributes to player Y movement alongside manual input. The motor model drives Y while live feedback is unavailable.
+    6. Tempo → Temperature Path → BPM drives the heater target. The treadmill speed follows measured T1 when TCLab is connected in hardware mode and model temperature in simulation. The heater plant was fitted from the Lab 7 `act700.mat` data.
     7. Gameplay Processing → Combines player movement, treadmill movement, collision detection, and camera positioning into the current game state. 
     8. Game Renderer → Uses the game state, level map, and camera position to draw the level and player to the Pygame screen.
 ### B. Running the game
@@ -19,10 +19,11 @@ python ProjectYourHappyPaws.py
 ```
 
 - **Gauntlet** runs the courses in order. **Level Select** starts any of the 13 courses. Use the mouse or arrows and Enter in menus, **↑ / ↓** or **W / S** in gameplay, or use an Xbox controller.
+- **Custom Songs** lists local PCM WAV files from `Levels/Songs/Custom`. Create that folder, add a WAV at least four seconds long, then choose **Start Game → Custom Songs**. Custom songs use the Adventure map and clear when the track finishes.
 - **Tab**, **F1**, or the **Live Data** button opens the control panel. **L** writes a CSV signal trace and a JSON run summary to `Logs`.
 - **Options → Twin Auto** replays the matching Simulink profile. **Live Simulation** runs the reference models in Python at 20 ms. Both paths expose controller duty and plant response.
 - Integrated maps live in `Levels/Courses`. The supplied lossless `.wav.gz` assets are opened by the game with no extraction step. An uncompressed WAV with the same name can also be used.
-- The [TCLab setup guide](HARDWARE.md) covers live temperature readout and heater control through MATLAB. Both modes use the existing motor simulation.
+- The [hardware setup guide](HARDWARE.md) covers temperature-only, motor-only, and combined tests with both boards connected.
 
 ### C. Reproducing Simulink profiles
 
